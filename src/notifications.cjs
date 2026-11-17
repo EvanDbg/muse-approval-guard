@@ -4,6 +4,7 @@ const path = require("node:path");
 const { atomicJSON, fault } = require("./state.cjs");
 
 const HOUR = 3600000, GRACE = 300000, LIMIT = 24, BODY_LIMIT = 65536;
+const ORDINARY_GRACE = 600000, ORDINARY_COOLDOWN = 7200000;
 const MAX_ATTEMPTS = 5, TIMEOUT = 10000;
 const LEVELS = Object.freeze({
   STORAGE_FAILED: 3, AUTH_BLOCKED: 3, RATE_LIMITED: 2, UNCERTAIN_OLD: 2,
@@ -170,7 +171,7 @@ class Notifications {
     const sustained = (code, bad) => {
       if (!bad) { delete s.candidates[code]; return false; }
       if (!Object.hasOwn(s.candidates, code)) s.candidates[code] = now;
-      return now >= s.candidates[code] && now - s.candidates[code] >= GRACE;
+      return now >= s.candidates[code] && now - s.candidates[code] >= ORDINARY_GRACE;
     };
     const upstreamBad = !p.paused && !auth && !rate && !storage &&
       ((["degraded", "blocked"].includes(p.upstream) && !["NOT_CHECKED", "EXPLICIT_VM_REQUIRED"].includes(p.reason)) ||
@@ -180,9 +181,9 @@ class Notifications {
       UNCERTAIN_OLD: p.uncertain > 0 && old(p.oldestUncertainAt), CAPACITY_WARNING: p.capacityWarning,
       UPSTREAM_FAILED: sustained("UPSTREAM_FAILED", upstreamBad),
       READBACK_FAILED: sustained("READBACK_FAILED", !p.paused && p.readbackDegraded),
-      TOUCH_FAILED: !p.paused && p.sessionTouchEnabled && p.lastTouchError !== null,
-      TOUCH_STALE: !p.paused && p.sessionTouchEnabled && old(p.nextTouchAt) &&
-        (p.lastTouch === null || p.lastTouch < p.nextTouchAt),
+      TOUCH_FAILED: sustained("TOUCH_FAILED", !p.paused && p.sessionTouchEnabled && p.lastTouchError !== null),
+      TOUCH_STALE: sustained("TOUCH_STALE", !p.paused && p.sessionTouchEnabled && old(p.nextTouchAt) &&
+        (p.lastTouch === null || p.lastTouch < p.nextTouchAt)),
     };
     for (const code of CODES) {
       let incident = s.active[code];
@@ -193,7 +194,7 @@ class Notifications {
           incident = s.active[code] = { since: now, lastSentAt: null, lastQueuedAt: null };
         }
         const last = s.cooldowns[code];
-        if ((last === undefined || now - last >= HOUR) &&
+        if ((last === undefined || now - last >= (LEVELS[code] === 1 ? ORDINARY_COOLDOWN : HOUR)) &&
           !s.outbox.some(e => e.code === code && e.kind !== "RECOVERY")) {
           const amount = code === "UNCERTAIN_OLD" ? p.uncertain : code === "CAPACITY_WARNING" ? p.submissionCount : 0;
           if (this.#enqueue(s, code, incident.lastSentAt === null ? "ALERT" : "REMINDER", incident.since, now, amount)) {
@@ -203,7 +204,8 @@ class Notifications {
       } else if (incident) {
         const attempted = s.outbox.some(e => e.code === code && e.since === incident.since && e.attempts > 0 && e.kind !== "RECOVERY");
         s.outbox = s.outbox.filter(e => e.code !== code || e.kind === "RECOVERY" || e.id === this.#sending);
-        if ((incident.lastSentAt !== null || attempted) && !s.outbox.some(e => e.code === code && e.kind === "RECOVERY"))
+        // Ordinary clears (including pause) are silent, not evidence of a healthy connection.
+        if (LEVELS[code] !== 1 && (incident.lastSentAt !== null || attempted) && !s.outbox.some(e => e.code === code && e.kind === "RECOVERY"))
           this.#enqueue(s, code, "RECOVERY", incident.since, now);
         delete s.active[code];
       }
@@ -244,6 +246,9 @@ class Notifications {
   async #flushOne() {
     const now = this.#now(); if (now === null) return this.status();
     const s = structuredClone(this.#state);
+    // Retire v1 ordinary recoveries, including retry intents, before selecting a send.
+    // The existing commit below must persist this removal before any request leaves.
+    s.outbox = s.outbox.filter(e => e.kind !== "RECOVERY" || LEVELS[e.code] !== 1);
     // A crash after the final intent must not grant unbounded additional attempts.
     if (s.outbox.some(e => e.attempts >= MAX_ATTEMPTS)) s.lastError = "DELIVERY_FAILED";
     s.outbox = s.outbox.filter(e => e.attempts < MAX_ATTEMPTS);

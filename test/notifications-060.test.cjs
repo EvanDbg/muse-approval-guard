@@ -126,15 +126,18 @@ test("auth, rate, storage, capacity and old uncertainty are immediate; intention
   assert.ok(!codes(f.n).includes("UPSTREAM_FAILED")); assert.ok(!codes(f.n).includes("READBACK_FAILED"));
 });
 
-test("sustained upstream/readback failures debounce and touch failures/staleness alert", t => {
+test("ordinary upstream/readback/touch failures and staleness debounce for ten minutes", t => {
   const f = fixture(t);
   const fields = { upstream: "degraded", reason: "UPSTREAM_UNAVAILABLE", readbackDegraded: true,
     sessionTouchEnabled: true, lastTouchError: "ERROR_SECRET" };
   f.observe(fields); assert.ok(!codes(f.n).includes("UPSTREAM_FAILED"));
-  assert.ok(codes(f.n).includes("TOUCH_FAILED"));
-  f.advance(300000); f.observe(fields);
+  assert.ok(!codes(f.n).includes("TOUCH_FAILED"));
+  f.advance(600000); f.observe(fields);
   assert.ok(codes(f.n).includes("UPSTREAM_FAILED")); assert.ok(codes(f.n).includes("READBACK_FAILED"));
-  f.observe({ sessionTouchEnabled: true, nextTouchAt: f.now() - 300001 });
+  assert.ok(codes(f.n).includes("TOUCH_FAILED"));
+  const stale = { sessionTouchEnabled: true, nextTouchAt: f.now() - 300001 };
+  f.observe(stale); assert.ok(!codes(f.n).includes("TOUCH_STALE"));
+  f.advance(600000); f.observe(stale);
   assert.ok(codes(f.n).includes("TOUCH_STALE"));
 });
 
@@ -282,6 +285,7 @@ test("final crash intent is exhausted without another send or false success", as
 
 test("full durable outbox evicts lower severity, never severe events for tests", async t => {
   const f = fixture(t); f.observe({ sessionTouchEnabled: true, lastTouchError: "SYNTHETIC" });
+  f.advance(600000); f.observe({ sessionTouchEnabled: true, lastTouchError: "SYNTHETIC" });
   const state = JSON.parse(contents(f)), prototype = state.outbox[0];
   state.sequence = 24;
   state.outbox = Array.from({ length: 24 }, (_, i) => ({ ...prototype, id: i + 1, since: f.now() - i }));
