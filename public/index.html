@@ -45,9 +45,27 @@
           <div>
             <button id="refresh" class="secondary" type="button">
               刷新状态</button
+            ><button id="change-password" class="secondary" type="button" hidden>修改管理密码</button
             ><button id="logout" class="secondary" type="button">退出</button>
           </div>
         </div>
+        <section id="password-change-panel" class="card" aria-labelledby="password-change-title" hidden>
+          <h2 id="password-change-title">修改应用管理密码</h2>
+          <p>这是所有管理入口共用的密码，不是 Muse 账号密码。成功后全部管理会话失效，请重新登录；不会改变账号运行、暂停或审批状态。</p>
+          <p class="hint" id="password-rules">新密码至少 12 个 Unicode 字符，UTF-8 最多 1024 字节（服务端校验）；空格保留，不自动修剪或规范化。密码不会以明文保存，请自行保管。初始引导密码文件不会跟踪后续修改。</p>
+          <label for="current-password">当前管理密码</label>
+          <input id="current-password" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="off" />
+          <label for="new-password">新管理密码</label>
+          <input id="new-password" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" aria-describedby="password-rules" />
+          <label for="confirm-password">再次输入新密码</label>
+          <input id="confirm-password" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" />
+          <p id="password-message" role="status" aria-live="polite"></p>
+          <div class="button-row">
+            <button id="save-password" type="button">保存新密码并退出全部管理会话</button>
+            <button id="cancel-password" type="button" class="secondary">取消并清空</button>
+          </div>
+          <p class="hint">提交后输入立即清空；取消仅关闭表单，不能撤回已提交的修改。修改期间仍可紧急暂停或退出。</p>
+        </section>
         <section id="multi-panel" aria-labelledby="multi-title" hidden>
           <div class="card global-controls">
             <span class="eyebrow">MULTI ACCOUNT / 0.7.0</span>

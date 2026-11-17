@@ -1,7 +1,7 @@
 name: muse-approval-guard
 services:
   guardian:
-    image: muse-approval-guard:0.7.0
+    image: muse-approval-guard:0.7.1
     build:
       context: .
       target: runtime
@@ -26,7 +26,7 @@ services:
       NODE_OPTIONS: --max-old-space-size=256
       MUSE_ADMIN_HOST: 0.0.0.0
       MUSE_ADMIN_PORT: "8789"
-      MUSE_ADMIN_AUTH_FILE: /app/config/admin-auth.json
+      MUSE_ADMIN_AUTH_FILE: /app/admin-auth/admin-auth.json
     ports:
       - "127.0.0.1:18761:8789"
     volumes:
@@ -40,6 +40,12 @@ services:
         source: ./secrets
         target: /app/secrets
         read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./admin-auth
+        target: /app/admin-auth
+        read_only: false
         bind:
           create_host_path: false
       - type: bind

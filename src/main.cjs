@@ -23,7 +23,7 @@ async function main() {
     config,
     admin: adminEnvironment(),
   });
-  console.log(JSON.stringify({ event: "started", version: "0.7.0", mode: service.status().mode, multiAccount: multi }));
+  console.log(JSON.stringify({ event: "started", version: require("../package.json").version, mode: service.status().mode, multiAccount: multi }));
   let stopping = false;
   for (const sig of ["SIGTERM", "SIGINT"])
     process.on(sig, () => {

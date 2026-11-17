@@ -59,6 +59,15 @@ class AdminAuth {
     this.failures = new Map();
     this.globalFailures = [];
     this.inflight = 0;
+    this.epoch = 0;
+    this.blocked = false;
+  }
+  invalidate(material) {
+    this.epoch++;
+    this.sessions.clear();
+    if (material) this.material = validateHash(material);
+    else this.blocked = true;
+    // Failure budgets deliberately survive rotations and write failures.
   }
   prune() {
     const now = this.clock();
@@ -68,7 +77,10 @@ class AdminAuth {
       if (now - s.at >= 60000) this.failures.delete(key);
     this.globalFailures = this.globalFailures.filter((at) => now - at < 60000);
   }
-  async login(password, remote) {
+  async verifyPassword(password, remote, expectedEpoch = this.epoch) {
+    if (this.blocked) throw fault("ADMIN_AUTH_WRITE_FAILED");
+    if (expectedEpoch !== this.epoch) throw fault("UNAUTHORIZED");
+    const material = this.material;
     this.prune();
     if (
       this.limiter.inflight >= 2 ||
@@ -85,15 +97,17 @@ class AdminAuth {
         Buffer.byteLength(password) <= 1024;
       const derived = await scrypt(
         valid ? password : "invalid-empty-input",
-        Buffer.from(this.material.salt, "hex"),
+        Buffer.from(material.salt, "hex"),
         32,
         params,
       );
       const matches = crypto.timingSafeEqual(
         derived,
-        Buffer.from(this.material.hash, "hex"),
+        Buffer.from(material.hash, "hex"),
       );
       derived.fill(0);
+      if (this.blocked || expectedEpoch !== this.epoch || material !== this.material)
+        throw fault("UNAUTHORIZED");
       if (!valid || !matches) {
         if (!this.failures.has(remote) && this.failures.size >= this.maxFailures)
           this.failures.delete(this.failures.keys().next().value);
@@ -105,22 +119,27 @@ class AdminAuth {
         this.globalFailures.push(this.clock());
         throw fault("UNAUTHORIZED");
       }
-      this.failures.delete(remote);
-      this.prune();
-      while (this.sessions.size >= this.maxSessions)
-        this.sessions.delete(this.sessions.keys().next().value);
-      const id = crypto.randomBytes(32).toString("hex"),
-        csrf = crypto.randomBytes(32).toString("hex");
-      this.sessions.set(id, { csrf, expires: this.clock() + this.ttl });
-      return { id, csrf };
+      return expectedEpoch;
     } finally {
       this.inflight--;
       this.limiter.inflight--;
     }
   }
+  async login(password, remote, expectedEpoch = this.epoch) {
+    await this.verifyPassword(password, remote, expectedEpoch);
+    if (this.blocked || expectedEpoch !== this.epoch) throw fault("UNAUTHORIZED");
+    this.failures.delete(remote);
+    this.prune();
+    while (this.sessions.size >= this.maxSessions)
+      this.sessions.delete(this.sessions.keys().next().value);
+    const id = crypto.randomBytes(32).toString("hex"),
+      csrf = crypto.randomBytes(32).toString("hex");
+    this.sessions.set(id, { csrf, expires: this.clock() + this.ttl });
+    return { id, csrf };
+  }
   get(id) {
     this.prune();
-    return this.sessions.get(id);
+    return this.blocked ? undefined : this.sessions.get(id);
   }
   logout(id) {
     this.sessions.delete(id);

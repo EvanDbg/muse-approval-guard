@@ -9,6 +9,13 @@ function importCookieJSON(text) {
   return JSON.stringify(matches.map(c => ({ name: "hatch_sess", domain: c.domain, value: c.value })));
 }
 const UI_ERRORS = Object.freeze({
+  CURRENT_PASSWORD_INVALID: "当前密码不正确，请重新输入。",
+  PASSWORD_CONFIRM_MISMATCH: "两次新密码不一致，请重新输入。",
+  PASSWORD_INVALID: "新密码须至少 12 个 Unicode 字符，且 UTF-8 不超过 1024 字节。",
+  PASSWORD_UNCHANGED: "新密码不能与当前密码相同。",
+  PASSWORD_CHANGE_BUSY: "密码修改正在处理，请勿重复提交。",
+  PASSWORD_CHANGE_UNAVAILABLE: "此管理实例未配置密码修改能力，请联系管理员。",
+  ADMIN_AUTH_WRITE_FAILED: "管理凭据保存失败，管理认证已保护性阻断。请联系管理员检查存储并受控重载；不要反复尝试。",
   UNAUTHORIZED: "管理会话已过期，请重新登录。",
   FORBIDDEN: "安全校验未通过，请刷新页面并重新登录。",
   RATE_LIMIT: "登录尝试过多，请一分钟后重试。",
@@ -98,6 +105,60 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   // single-account rendering/API contract is retained for 0.6 installations.
   let multi = false, accounts = null, selectedAccount = "", accountSignature = "", labelOwner = "";
   let globalPauseFlight = null;
+  let passwordFlight = null, passwordAvailable = false, passwordView = 0;
+  function clearPassword(close = false) {
+    for (const id of ["current-password", "new-password", "confirm-password"]) if ($(id)) $(id).value = "";
+    if (close) {
+      passwordView++;
+      if ($("password-change-panel")) $("password-change-panel").hidden = true;
+      if ($("password-message")) $("password-message").textContent = "";
+    }
+  }
+  function passwordControls() {
+    if ($("change-password")) {
+      $("change-password").hidden = !state || !passwordAvailable;
+      $("change-password").disabled = !!passwordFlight;
+    }
+    for (const id of ["save-password", "current-password", "new-password", "confirm-password"])
+      if ($(id)) $(id).disabled = !state || !passwordAvailable || !!passwordFlight;
+  }
+  async function changePassword() {
+    if (!state?.csrfToken || !passwordAvailable || passwordFlight || !$("current-password")) return;
+    const flight = {}, auth = authEpoch, view = passwordView;
+    passwordFlight = flight;
+    let payload = JSON.stringify({ currentPassword: $("current-password").value,
+      newPassword: $("new-password").value, confirmPassword: $("confirm-password").value });
+    clearPassword(); passwordControls();
+    $("password-message").textContent = "正在修改；不会自动重复提交。";
+    try {
+      const request = fetcher("/api/admin/password", { method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": state.csrfToken }, body: payload });
+      payload = "";
+      const r = await request;
+      if (auth !== authEpoch || passwordFlight !== flight) return;
+      if (r.status === 401) { loggedOut(); message(operationError("UNAUTHORIZED")); return; }
+      const result = await r.json();
+      if (auth !== authEpoch || passwordFlight !== flight) return;
+      // This is a global credential operation: success invalidates this auth
+      // generation even if the account selection/pause changed during IO.
+      if (r.ok && result.ok === true && result.reauthenticate === true) {
+        loggedOut(); message("管理密码已修改，所有入口的管理会话已失效。请使用新密码重新登录。"); return;
+      }
+      if (result.error === "ADMIN_AUTH_WRITE_FAILED") {
+        loggedOut(); message(operationError(result.error)); return;
+      }
+      if (view === passwordView) $("password-message").textContent = operationError(result.error);
+    } catch {
+      if (auth === authEpoch && view === passwordView && passwordFlight === flight)
+        $("password-message").textContent = "修改结果无法确认。请重新登录核对；不会自动重试。";
+    } finally {
+      payload = "";
+      if (auth === authEpoch && passwordFlight === flight) {
+        if (view === passwordView) clearPassword();
+        passwordFlight = null; passwordControls();
+      }
+    }
+  }
   const accountPauses = new Map();
   const currentAccount = () => accounts?.accounts.find(a => a.id === selectedAccount);
   const accountStorageBlocked = () => ["STATE_CORRUPT", "STATE_INVALID", "STATE_WRITE_FAILED", "STORAGE_BLOCKED", "ACCOUNT_STORAGE_BLOCKED"].includes(currentAccount()?.ops?.status?.reason);
@@ -117,7 +178,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   function selectAccount(id) {
     if (!multi || !accounts?.accounts.some(a => a.id === id) || id === selectedAccount) return;
     // Selection never dispatches a worker mutation. Submitted IO retains its lock.
-    epoch++; selectedAccount = id; clearAccountDetail(); message(""); renderAccounts(accounts);
+    epoch++; clearPassword(true); selectedAccount = id; clearAccountDetail(); message(""); renderAccounts(accounts);
   }
   function renderAccounts(value) {
     if (!multi || value?.version !== "0.7.0" || value.multiAccount !== true || !Array.isArray(value.accounts) ||
@@ -207,6 +268,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     return name === "check";
   }
   function controls() {
+    passwordControls();
     const safe = state?.mode === "observe" && state?.paused;
     for (const id of ["login-button", "logout", "refresh", "upload", "password", "cookie", "vm"]) $(id).disabled = busy;
     $("save").disabled = busy || !safe;
@@ -237,6 +299,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   function safety() { $("safety").textContent = `${state?.mode === "approve" ? "批准模式" : "观察模式"} · ${state?.paused ? "已暂停" : "未暂停"}`; }
   function render(s) {
     state = s;
+    if (Object.hasOwn(s, "passwordChangeAvailable")) passwordAvailable = s.passwordChangeAvailable === true;
     $("login-panel").hidden = true; $("workspace").hidden = false; $("ops-panel").hidden = false;
     $("fixture-banner").hidden = !s.fixture;
     safety();
@@ -309,6 +372,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     controls(); return true;
   }
   function loggedOut() {
+    clearPassword(true); passwordFlight = null; passwordAvailable = false;
     epoch++; authEpoch++; actions.clear(); pauseFlight = null;
     globalPauseFlight = null; accountPauses.clear();
     if (multi) {
@@ -350,6 +414,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       if (ticket !== epoch) return;
       const s = await r.json(); if (ticket !== epoch) return;
       if (!r.ok) throw new Error();
+      passwordAvailable = s.passwordChangeAvailable === true;
       if (s.multiAccount === true) {
         multi = true; state = s; $("multi-panel").hidden = false; $("workspace").hidden = false;
         $("login-panel").hidden = true; $("account-detail").hidden = !currentAccount(); controls();
@@ -482,6 +547,12 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       }
     });
   }
+  $("change-password")?.addEventListener("click", () => {
+    if (!state || !passwordAvailable || passwordFlight) return;
+    clearPassword(true); $("password-change-panel").hidden = false; $("current-password").focus?.();
+  });
+  $("cancel-password")?.addEventListener("click", () => clearPassword(true));
+  $("save-password")?.addEventListener("click", changePassword);
   $("account-select")?.addEventListener("change", () => selectAccount($("account-select").value));
   $("global-pause")?.addEventListener("click", () => globalControl("pause"));
   $("global-resume")?.addEventListener("click", () => globalControl("resume"));
@@ -489,7 +560,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     $(`account-${name}`)?.addEventListener("click", () => manageAccount(name));
   $("vm").addEventListener("change", controls);
   $("login-form").addEventListener("submit", e => { e.preventDefault(); return action("/api/login", { password: $("password").value }); });
-  $("logout").addEventListener("click", () => action("/api/logout", {}, clearSecrets));
+  $("logout").addEventListener("click", () => { clearPassword(true); return action("/api/logout", {}, clearSecrets); });
   $("refresh").addEventListener("click", refresh);
   $("save").addEventListener("click", () => action("/api/session", { cookie: uploaded || $("cookie").value }, clearSecrets));
   $("check").addEventListener("click", () => action("/api/check", {}));

@@ -4,6 +4,7 @@ node_modules
 data
 secrets
 config
+admin-auth
 .env
 .env.*
 *.log

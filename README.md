@@ -14,6 +14,7 @@
 - 全局暂停阻止所有账号继续发送；解除全局暂停**不会自动恢复各账号**。已经发出的外部请求无法撤销。
 - 一个账号的认证失效或存储保护不自动解除，也不应阻塞其他正常账号；根账号注册表的完整性/持久化故障会阻止全局继续。
 - 公网和私有入口都需要认证；严格配对 Host/Origin、CSRF，Secure/HttpOnly/SameSite=Strict 的 host-only 会话；两个入口的登录失败预算和会话相互隔离，不信任客户端的转发头。
+- 登录后可修改共享管理密码：验证旧密码、确认新密码，持久保存后使所有入口的既有登录会话失效；不会修改 Muse Cookie 或审批策略。
 - 不自动获取验证码，不做账号密码自动重登，不从其他应用读取 Muse 账号。
 
 **自动批准会授予真实权限。** 必须理解有效策略后再恢复工作。`approved` 只证明上游审批状态，不证明永久规则安装、邮件投递或任务完成。
@@ -29,7 +30,7 @@
 
 ```sh
 npm ci
-mkdir -p config secrets data
+mkdir -p config secrets data admin-auth
 cp config.example.json config/config.json
 cp .env.example .env
 # 修改 .env 中 MUSE_ADMIN_ORIGINS，填写真实且精确的 HTTPS Origin。
@@ -37,12 +38,12 @@ cp .env.example .env
 
 # 密码只保存到项目外私有文件；不会输出密码，也不会覆盖已有凭据。
 node scripts/provision-admin.cjs \
-  --auth-file "$PWD/config/admin-auth.json" \
+  --auth-file "$PWD/admin-auth/admin-auth.json" \
   --password-file "$HOME/.muse-guard-admin-password"
 
-sudo chown -R 1000:1000 config secrets data
-sudo chmod 700 config secrets data
-sudo chmod 600 config/config.json config/admin-auth.json
+sudo chown -R 1000:1000 config secrets data admin-auth
+sudo chmod 700 config secrets data admin-auth
+sudo chmod 600 config/config.json admin-auth/admin-auth.json
 
 docker compose config --quiet
 docker compose build
@@ -59,6 +60,14 @@ MUSE_ADMIN_ORIGINS=["https://muse-guard.example.com","https://your-host.your-tai
 ```
 
 配置反向代理时，保留真实 Host 和 Origin，不用 `X-Forwarded-*` 修补不匹配。公网必须只接受本服务域名；如果保留私有入口，还应阻止公网调用者伪装私有 Host/Origin。使用 DNS-01 的证书续期或适当的 HTTP-01 例外，并验证自动续期任务。
+
+## 修改管理密码
+
+登录管理页，点击“修改密码”，填写旧密码、新密码和确认新密码，再保存。新密码至少 12 个字符、最多 1024 个 UTF-8 字节，两次输入必须完全一致，不会自动去除空格。
+
+成功后公网与私网都要重新登录，所有既有会话失效。系统只保存密码哈希，不会把新密码写入明文文件；请自行保管。首次初始化时生成的私有密码文件不会同步后续网页改密。
+
+Compose 仅为 `admin-auth/` 增加独立可写挂载；`config/` 和 `secrets/` 继续只读。旧部署升级时，应先停写并备份，再将当前权威哈希按原字节迁移到尚不存在的 `admin-auth/admin-auth.json`，保持 UID1000/0600；不要用旧配置文件覆盖已经网页改过的密码。不要通过重新初始化来覆盖已有凭据。
 
 ## 添加多个账号
 

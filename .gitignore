@@ -6,6 +6,7 @@ node_modules/
 .env.*
 !.env.example
 config/
+admin-auth/
 secrets/
 data/
 backups/

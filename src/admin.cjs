@@ -3,6 +3,7 @@ const http = require("node:http"),
   fs = require("node:fs"),
   path = require("node:path");
 const { AdminAuth } = require("./admin-auth.cjs");
+const { AdminPassword } = require("./admin-password.cjs");
 const { fault, readJSON } = require("./state.cjs");
 const COOKIE = "__Host-muse_admin";
 const securityHeaders = {
@@ -66,6 +67,8 @@ function adminEnvironment(env = process.env) {
     ...(origins === undefined ? { origin: env.MUSE_ADMIN_ORIGIN } : { origins }),
     host: env.MUSE_ADMIN_HOST || "127.0.0.1",
     port,
+    authFile: env.MUSE_ADMIN_AUTH_FILE ||
+      path.join(env.MUSE_SECRETS_DIR || "/app/secrets", "admin-auth.json"),
     auth: readJSON(
       env.MUSE_ADMIN_AUTH_FILE ||
         path.join(env.MUSE_SECRETS_DIR || "/app/secrets", "admin-auth.json"),
@@ -136,6 +139,7 @@ async function createAdmin({
   host = "127.0.0.1",
   port = 8789,
   auth: material,
+  authFile,
   controller,
   operations,
   accounts,
@@ -152,6 +156,7 @@ async function createAdmin({
       maxFailures: Math.floor(256 / configured.length) }),
     controlTimes: [],
   }]));
+  const password = new AdminPassword(authFile, authorities, limiter);
   const now = clock || Date.now;
   const actions = ["pause", "resume", "observe", "approve", "policy_once", "policy_retry", "reset-login-breaker", "check", "archive", "test-notification"];
   const accountActions = [...actions, "enable", "disable", "restore"];
@@ -198,6 +203,7 @@ async function createAdmin({
             (originHeaders && req.headers.origin !== scope.origin))
           throw fault("FORBIDDEN");
         const { auth } = scope;
+        const credentialEpoch = auth.epoch;
         if (
           !req.url.startsWith("/") ||
           req.url.includes("?") ||
@@ -228,7 +234,7 @@ async function createAdmin({
         }
         if (req.method === "GET" && req.url === "/api/status") {
           if (!session) throw fault("UNAUTHORIZED");
-          send(200, { ...controller.status(), csrfToken: session.csrf });
+          send(200, { ...controller.status(), csrfToken: session.csrf, passwordChangeAvailable: password.available });
           return;
         }
         const accountRoute = accounts && /^\/api\/accounts\/(default|[a-f0-9]{32})\/(session|check|select-vm|finish|label|control|remove)$/.exec(req.url);
@@ -238,6 +244,7 @@ async function createAdmin({
           (!accountRoute && !accountCreate && ![
             "/api/login",
             "/api/logout",
+            "/api/admin/password",
             "/api/session",
             "/api/check",
             "/api/select-vm",
@@ -262,6 +269,7 @@ async function createAdmin({
             throw fault("FORBIDDEN");
         }
         const input = await body(req, bodyTimeoutMs);
+        if (credentialEpoch !== auth.epoch) throw fault("UNAUTHORIZED");
         // Expiry and logout can race a slow request body. Recheck before action.
         if (req.url !== "/api/login" && auth.get(id) !== session)
           throw fault("UNAUTHORIZED");
@@ -270,6 +278,7 @@ async function createAdmin({
           const created = await auth.login(
             input.password,
             req.socket.remoteAddress || "unknown",
+            credentialEpoch,
           );
           auth.logout(id);
           send(
@@ -279,6 +288,15 @@ async function createAdmin({
               "Set-Cookie": `${COOKIE}=${created.id}; Path=/; Secure; HttpOnly; SameSite=Strict`,
             },
           );
+          return;
+        }
+        if (req.url === "/api/admin/password") {
+          shape(input, ["currentPassword", "newPassword", "confirmPassword"]);
+          if (Object.keys(input).length !== 3) throw fault("BAD_REQUEST");
+          await password.change(auth, id, session, input, req.socket.remoteAddress || "unknown");
+          send(200, { ok: true, reauthenticate: true }, {
+            "Set-Cookie": `${COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`,
+          });
           return;
         }
         if (req.url === "/api/logout") {
@@ -356,6 +374,13 @@ async function createAdmin({
       } catch (e) {
         const codes = {
           UNAUTHORIZED: 401,
+          CURRENT_PASSWORD_INVALID: 403,
+          PASSWORD_CONFIRM_MISMATCH: 400,
+          PASSWORD_INVALID: 400,
+          PASSWORD_UNCHANGED: 400,
+          PASSWORD_CHANGE_BUSY: 409,
+          PASSWORD_CHANGE_UNAVAILABLE: 503,
+          ADMIN_AUTH_WRITE_FAILED: 503,
           FORBIDDEN: 403,
           BAD_REQUEST: 400,
           CONTENT_TYPE: 415,
