@@ -1,0 +1,478 @@
+"use strict";
+const net = require("node:net"),
+  fs = require("node:fs"),
+  path = require("node:path");
+const { Store, Cookies, atomicJSON, fault, uncertainSince } = require("./state.cjs");
+const { Engine } = require("./engine.cjs");
+const { LoginGuard } = require("./auth.cjs");
+const {
+  makeProvider,
+  importSession,
+  makeOnboardingCheck,
+} = require("./provider.cjs");
+const { Onboarding, Exclusive } = require("./onboarding.cjs");
+const { createAdmin } = require("./admin.cjs");
+const { Session, storageError } = require("./session.cjs");
+const { Controls, snapshot } = require("./operations.cjs");
+const { Archive } = require("./archive.cjs");
+const { Notifications } = require("./notifications.cjs");
+async function probe(socket) {
+  return new Promise((resolve, reject) => {
+    const c = net.createConnection(socket);
+    c.setTimeout(1000);
+    c.once("connect", () => {
+      c.destroy();
+      resolve(true);
+    });
+    c.once("timeout", () => {
+      c.destroy();
+      reject(fault("SOCKET_PROBE_TIMEOUT"));
+    });
+    c.once("error", (e) => {
+      if (["ECONNREFUSED", "ENOENT"].includes(e.code)) resolve(false);
+      else reject(fault("SOCKET_PROBE_FAILED"));
+    });
+  });
+}
+async function listen(server, socket) {
+  await new Promise((resolve, reject) => {
+    const bad = (e) => {
+        server.off("listening", ok);
+        reject(e);
+      },
+      ok = () => {
+        server.off("error", bad);
+        resolve();
+      };
+    server.once("error", bad);
+    server.once("listening", ok);
+    server.listen(socket);
+  });
+}
+async function claim(server, socket) {
+  try {
+    await listen(server, socket);
+  } catch (e) {
+    if (e.code !== "EADDRINUSE") throw fault("SOCKET_BIND_FAILED");
+    if (await probe(socket)) throw fault("ALREADY_RUNNING");
+    const recovery = socket + ".recovery";
+    try {
+      fs.mkdirSync(recovery, { mode: 0o700 });
+    } catch {
+      throw fault("SOCKET_RECOVERY_BUSY");
+    }
+    try {
+      if (await probe(socket)) throw fault("ALREADY_RUNNING");
+      try {
+        if (!fs.lstatSync(socket).isSocket()) throw fault("SOCKET_PATH_UNSAFE");
+        fs.unlinkSync(socket);
+      } catch (e) {
+        if (e.code !== "ENOENT") throw e;
+      }
+      await listen(server, socket);
+    } finally {
+      fs.rmdirSync(recovery);
+    }
+  }
+  fs.chmodSync(socket, 0o600);
+}
+async function startService({
+  dataDir,
+  config,
+  secretsDir = "/app/secrets",
+  clientFactory,
+  admin = null,
+  onboardingCheck,
+  providerOptions = {},
+  clock = Date.now,
+  timers = globalThis,
+  sessionOptions = {},
+  notificationOptions = {},
+  notificationSecretsDir = secretsDir,
+  accountId,
+  startPaused = false,
+  activationGuard,
+  controlGuard = () => {},
+}) {
+  if (admin && config.autoLogin) throw fault("ADMIN_AUTOLOGIN_FORBIDDEN");
+  config = structuredClone(config);
+  const gate = new Exclusive();
+  let onboarding, adminServer, session, controls, archive, notifications, opsTimer;
+  let archiveMetrics = {count:0,bytes:0,approvedScopeMismatch:0,healthy:true}, archiveRows = [];
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const socket = path.join(dataDir, "control.sock");
+  let ready = false,
+    store,
+    engine,
+    heartbeatTimer,
+    pollTimer,
+    pollPromise,
+    stopped = false,
+    storageFailed = false;
+  const peers = new Set();
+  const status = () => ({
+    mode: config.mode,
+    paused: store.state.paused,
+    upstream: engine.upstream,
+    reason: engine.reason,
+    busy: gate.busy || engine.busy,
+    readbackDegraded: engine.readbackDegraded,
+    lastPoll: engine.lastPoll,
+    retryWaiting: Object.values(store.state.submissions).filter(s => s.status === "uncertain" && s.retryWaiting).length,
+    nextRetryAt: Object.values(store.state.submissions).reduce((next, s) =>
+      s.status === "uncertain" && s.retryWaiting && Number.isFinite(s.nextRetryAt)
+        ? next === null ? s.nextRetryAt : Math.min(next, s.nextRetryAt) : next, null),
+    heartbeat: Date.now(),
+    login: {
+      attempts: store.state.login.attempts.length,
+      terminal: store.state.login.terminal,
+      otpUncertain: store.state.login.otpIntent,
+    },
+    approvedScopeMismatch: Object.values(store.state.submissions).filter(
+      (s) => s.status === "approved" && s.scopeConformity === "mismatch",
+    ).length,
+    uncertain: Object.values(store.state.submissions).filter(
+      (s) => s.status === "uncertain",
+    ).length,
+  });
+  function storageFault() {
+    storageFailed = true;
+    engine?.close();
+    store.state.paused = true;
+    if (onboarding) onboarding.failed = true;
+    if (engine) {
+      engine.upstream = "blocked";
+      engine.reason = "STATE_WRITE_FAILED";
+    }
+  }
+  const ops = () => snapshot({config, store, engine, gate, session, archiveMetrics, archiveRows, notifications});
+  function refreshArchive() { archiveMetrics = archive.metrics(); archiveRows = archive.recent(100); }
+  function monitor() {
+    if (!engine || !notifications || !session) return;
+    const o = ops(), values = Object.values(store.state.submissions).filter(s => s.status === "uncertain");
+    const ages = values.map(uncertainSince).filter(at => at !== null);
+    notifications.observe({now:clock(), paused:o.status.paused, upstream:o.status.upstream, reason:o.status.reason, loginTerminal:o.status.login.terminal,
+      lastPoll:o.status.lastPoll, uncertain:o.status.uncertain, oldestUncertainAt:ages.length ? Math.min(...ages) : null,
+      retryWaiting:o.status.retryWaiting, readbackDegraded:o.status.readbackDegraded, stateBytes:o.capacity.stateBytes, submissionCount:o.capacity.submissions,
+      archivedCount:o.capacity.archived, capacityWarning:o.capacity.warning, sessionTouchEnabled:o.session.enabled, lastTouchError:o.session.lastTouchError,
+      lastTouch:o.session.lastTouch, nextTouchAt:o.session.nextTouchAt, storageFailed});
+    // Outbox transport never occupies the approval/admin gate.
+    Promise.resolve(notifications.flush()).catch(() => {});
+  }
+  function afterWork() {
+    if (storageFailed || engine?.reason === "STATE_WRITE_FAILED") storageFault();
+    try { if (!storageFailed && archive) { archive.compact(); refreshArchive(); } }
+    catch (e) { if (storageError(e)) { archiveMetrics.healthy = false; storageFault(); } else throw e; }
+    try { monitor(); } catch { /* Notification-owned storage is independent. */ }
+  }
+  async function opsTick() {
+    if (stopped) return;
+    opsTimer = timers.setTimeout(opsTick, 1000);
+    try {
+      const enabled = config.sessionTouchEnabled && config.vms.length && !store.state.paused && !store.state.login.terminal && !storageFailed && !engine.stopping;
+      if (!enabled) { if (!storageFailed) session.suspend(); }
+      else {
+        session.schedule();
+        if (!gate.busy && clock() >= session.state.nextTouchAt) {
+          await gate.run(async () => {
+            if (stopped || store.state.paused || storageFailed || store.state.login.terminal) return;
+            const jar = onboarding.activeCookies() || new Cookies(dataDir, path.join(secretsDir, "cookies.json"));
+            await session.touch(config.vms[0], jar);
+          });
+        }
+      }
+    } catch (e) {
+      if (storageError(e)) storageFault();
+      engine.blockTerminal();
+    } finally {
+      try { monitor(); } catch {}
+      // A separate scheduled tick keeps notifications live during slow touch IO.
+    }
+  }
+  async function command(cmd) {
+    if (!ready) throw fault("STARTING");
+    controlGuard(cmd);
+    if (cmd === "status") return status();
+    if (cmd === "ops") return ops();
+    if (cmd === "pending")
+      return { cachedAt: engine.lastPoll, pending: engine.pending };
+    if (cmd === "history")
+      return {
+        history: store.state.history,
+        submissions: store.state.submissions,
+      };
+    if (cmd === "pause") {
+      // Synchronous latch precedes fsync and deliberately bypasses Exclusive.
+      latchPause();
+      if (storageFailed) throw fault("STATE_WRITE_FAILED");
+      return status();
+    }
+    if (cmd === "test-notification") { await notifications.test(); return status(); }
+    if (storageFailed || engine.stopping || session.failed) throw fault("STATE_WRITE_FAILED");
+    if (cmd === "resume") {
+      if (store.state.login.terminal || store.state.login.otpIntent) throw fault("LOGIN_TERMINAL");
+      store.state.paused = false;
+      try { store.event("resume"); }
+      catch (e) { storageFault(); throw e; }
+      return status();
+    }
+    if (["observe", "approve", "policy_once", "policy_retry", "archive"].includes(cmd)) {
+      if (!store.state.paused) throw fault("PAUSE_REQUIRED");
+      if (cmd === "archive") { archive.compact({force:true}); refreshArchive(); }
+      else {
+        if (cmd === "approve" && !config.vms.length) throw fault("EXPLICIT_VM_REQUIRED");
+        controls.set(cmd.startsWith("policy_") ? {policy:cmd === "policy_once" ? "allow_once" : "retry_always"} : {mode:cmd});
+      }
+      return status();
+    }
+    if (cmd === "check") {
+      await engine.poll({ readOnly: true, allowLogin: false });
+      if (engine.reason === "STATE_WRITE_FAILED") { storageFault(); throw fault("STATE_WRITE_FAILED"); }
+      return status();
+    }
+    if (cmd === "reset-login-breaker") {
+      if (engine.busy) throw fault("BUSY");
+      new LoginGuard(store).reset();
+      for (const vm of config.vms) engine.reset(vm);
+      engine.upstream = "blocked"; engine.reason = "NOT_CHECKED";
+      return status();
+    }
+    if (cmd === "import-session") {
+      if (engine.busy) throw fault("BUSY");
+      importSession(dataDir, secretsDir, store, onboarding, session);
+      for (const vm of config.vms) engine.reset(vm);
+      if (
+        ["NO_SESSION", "HTTP_401", "HTTP_403", "COOKIES_INVALID"].includes(
+          engine.reason,
+        )
+      ) {
+        engine.upstream = "blocked";
+        engine.reason = "SESSION_IMPORTED_NOT_CHECKED";
+      }
+      return status();
+    }
+    throw fault("UNKNOWN_COMMAND");
+  }
+  function latchPause() {
+    store.state.paused = true;
+    try { store.event("pause"); session?.suspend(); }
+    catch (e) { storageFault(); throw e; }
+  }
+  async function dispatch(cmd) {
+    try {
+      return await (["status", "pending", "history", "ops", "pause", "test-notification"].includes(cmd)
+        ? command(cmd) : gate.run(() => command(cmd)));
+    } catch (e) {
+      if (storageError(e)) { storageFault(); throw fault("STATE_WRITE_FAILED"); }
+      throw e;
+    }
+    finally {
+      // Cached GETs do not mutate, touch upstream or evaluate notifications.
+      if (!["status", "pending", "history", "ops"].includes(cmd)) {
+        if (!gate.busy) afterWork();
+        else { try { monitor(); } catch {} }
+      }
+    }
+  }
+  const server = net.createServer((peer) => {
+    peers.add(peer);
+    peer.on("close", () => peers.delete(peer));
+    peer.on("error", () => {});
+    peer.setTimeout(65000, () => peer.destroy());
+    let input = "",
+      handled = false;
+    peer.on("data", (b) => {
+      if (handled) return;
+      input += b.toString();
+      if (input.length > 1024) {
+        peer.destroy();
+        return;
+      }
+      if (!input.includes("\n")) return;
+      handled = true;
+      let cmd;
+      try {
+        const j = JSON.parse(input.slice(0, input.indexOf("\n")));
+        if (Object.keys(j).length !== 1 || typeof j.command !== "string")
+          throw 0;
+        cmd = j.command;
+      } catch {
+        peer.end(JSON.stringify({ ok: false, error: "BAD_REQUEST" }) + "\n");
+        return;
+      }
+      dispatch(cmd).then(
+        (result) => peer.end(JSON.stringify({ ok: true, result }) + "\n"),
+        (e) => {
+          if (e.code === "STATE_WRITE_FAILED") storageFault();
+          peer.end(
+            JSON.stringify({
+              ok: false,
+              error: [
+                "PAUSE_REQUIRED",
+                "LOGIN_TERMINAL",
+                "EXPLICIT_VM_REQUIRED",
+                "BUSY",
+                "UNKNOWN_COMMAND",
+                "STARTING",
+                "COOKIES_INVALID",
+                "STATE_CORRUPT",
+                "STATE_WRITE_FAILED",
+              ].includes(e.code)
+                ? e.code
+                : "COMMAND_FAILED",
+            }) + "\n",
+          );
+        },
+      );
+    });
+  });
+  await claim(server, socket);
+  const socketStat = fs.statSync(socket);
+  function unlinkOwned() {
+    try {
+      const s = fs.lstatSync(socket);
+      if (s.ino === socketStat.ino && s.dev === socketStat.dev)
+        fs.unlinkSync(socket);
+    } catch {}
+  }
+  try {
+    const fresh = !fs.existsSync(path.join(dataDir, "state.json"));
+    store = new Store(dataDir);
+    if (startPaused) { store.state.paused = true; store.save(); }
+    controls = new Controls(dataDir, config);
+    if (admin && fresh) { controls.set({mode:"observe"}); store.state.paused = true; store.save(); }
+    session = new Session({...sessionOptions, dataDir, config, store, clock, onStorageFault:storageFault});
+    try { archive = new Archive({dataDir, store, clock}); refreshArchive(); }
+    catch (e) {
+      if (!storageError(e)) throw e;
+      archiveMetrics.healthy = false;
+      archive?.close(); archive = null;
+      storageFault();
+    }
+    notifications = new Notifications({...notificationOptions, dataDir, secretsDir:notificationSecretsDir, clock, accountId});
+    const activate = (active) => {
+      if (engine) for (const vm of config.vms) engine.reset(vm);
+      config.vms = active ? [active.vm] : config.vms;
+      if (engine) {
+        engine.pending = [];
+        engine.lastPoll = null;
+        engine.upstream = "blocked";
+        engine.reason = "SESSION_IMPORTED_NOT_CHECKED";
+      }
+    };
+    const checkOnboarding = onboardingCheck || ((...args) =>
+      makeOnboardingCheck({ store, session, timeoutMs: config.timeoutMs, approvalStrategy: config.approvalStrategy })(...args));
+    onboarding = new Onboarding({
+      dataDir,
+      store,
+      config,
+      gate,
+      check: async (...args) => {
+        try {
+          return await checkOnboarding(...args);
+        } finally {
+          // Invalidate workers before releasing the shared onboarding/poll gate.
+          engine?.blockTerminal();
+        }
+      },
+      activate,
+      activationGuard,
+      onStorageFault: storageFault,
+    });
+    activate(onboarding.active());
+    engine = new Engine(
+      config,
+      store,
+      clientFactory ||
+        makeProvider({
+          ...providerOptions,
+          dataDir,
+          secretsDir,
+          store,
+          config,
+          cookieFactory: () => onboarding.activeCookies(),
+          session,
+        }),
+      archive,
+    );
+    if (storageFailed) storageFault();
+    if (admin)
+      adminServer = await createAdmin({ ...admin, controller: onboarding, operations: {snapshot:ops, control:async action => { await dispatch(action); return ops(); }} });
+    const beat = () =>
+      atomicJSON(path.join(dataDir, "heartbeat.json"), {
+        heartbeat: Date.now(),
+        adminRequired: !!admin,
+        adminReady: !!adminServer?.healthy(),
+      });
+    beat();
+    heartbeatTimer = setInterval(() => {
+      try {
+        beat();
+      } catch {
+        storageFault();
+      }
+    }, 5000);
+    ready = true;
+    const loop = () => {
+      if (stopped) return;
+      pollPromise = gate
+        .run(() => (store.state.paused || storageFailed ? undefined : engine.poll()))
+        .catch((e) => {
+          if (storageError(e)) storageFault();
+          else if (e.code !== "BUSY" && !storageFailed) { engine.upstream = "degraded"; engine.reason = "POLL_FAILED"; }
+        })
+        .finally(() => {
+          if (!stopped && !gate.busy) afterWork();
+          if (!stopped) pollTimer = setTimeout(loop, config.intervalMs);
+        });
+    };
+    loop();
+    opsTimer = timers.setTimeout(opsTick, 1000);
+  } catch (e) {
+    timers.clearTimeout(opsTimer);
+    await notifications?.close();
+    archive?.close();
+    clearInterval(heartbeatTimer);
+    clearTimeout(pollTimer);
+    engine?.close();
+    await adminServer?.stop();
+    try {
+      fs.unlinkSync(path.join(dataDir, "heartbeat.json"));
+    } catch {}
+    server.close();
+    for (const peer of peers) peer.destroy();
+    unlinkOwned();
+    throw e;
+  }
+  return {
+    status,
+    ops,
+    control: dispatch,
+    onboarding,
+    latchPause,
+    admin: adminServer,
+    async stop() {
+      if (stopped) return;
+      stopped = true;
+      ready = false;
+      timers.clearTimeout(opsTimer);
+      const notificationStop = notifications.close();
+      session.close();
+      clearInterval(heartbeatTimer);
+      clearTimeout(pollTimer);
+      engine.close();
+      await adminServer?.stop();
+      await gate.close();
+      archive?.close();
+      for (const peer of peers) peer.destroy();
+      await new Promise((resolve) => server.close(resolve));
+      unlinkOwned();
+      try {
+        fs.unlinkSync(path.join(dataDir, "heartbeat.json"));
+      } catch {}
+      await pollPromise;
+      await notificationStop;
+    },
+  };
+}
+module.exports = { startService, probe, claim };

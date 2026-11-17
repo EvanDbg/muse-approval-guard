@@ -1,0 +1,433 @@
+"use strict";
+const http = require("node:http"),
+  fs = require("node:fs"),
+  path = require("node:path");
+const { AdminAuth } = require("./admin-auth.cjs");
+const { fault, readJSON } = require("./state.cjs");
+const COOKIE = "__Host-muse_admin";
+const securityHeaders = {
+  "Content-Security-Policy":
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'",
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Cache-Control": "no-store",
+  "Referrer-Policy": "no-referrer",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+};
+const assets = {
+  "/": ["index.html", "text/html; charset=utf-8"],
+  "/app.js": ["app.js", "text/javascript; charset=utf-8"],
+  "/style.css": ["style.css", "text/css; charset=utf-8"],
+};
+function parseOrigin(origin) {
+  let u;
+  try {
+    u = new URL(origin);
+  } catch {
+    throw fault("ADMIN_CONFIG_INVALID");
+  }
+  if (
+    u.protocol !== "https:" ||
+    u.hostname.includes("*") ||
+    u.origin !== origin ||
+    u.username ||
+    u.password ||
+    u.search ||
+    u.hash
+  )
+    throw fault("ADMIN_CONFIG_INVALID");
+  return u;
+}
+function validatedOrigins(origin, origins) {
+  if (origins === undefined) return [parseOrigin(origin)];
+  if (origin !== undefined || !Array.isArray(origins) ||
+      origins.length < 1 || origins.length > 4 ||
+      new Set(origins).size !== origins.length)
+    throw fault("ADMIN_CONFIG_INVALID");
+  return origins.map(parseOrigin);
+}
+function adminEnvironment(env = process.env) {
+  if (
+    env.MUSE_ADMIN_ENABLED === undefined ||
+    env.MUSE_ADMIN_ENABLED === "false"
+  )
+    return null;
+  if (env.MUSE_ADMIN_ENABLED !== "true") throw fault("ADMIN_CONFIG_INVALID");
+  let origins;
+  if (env.MUSE_ADMIN_ORIGINS !== undefined) {
+    try { origins = JSON.parse(env.MUSE_ADMIN_ORIGINS); }
+    catch { throw fault("ADMIN_CONFIG_INVALID"); }
+  }
+  validatedOrigins(env.MUSE_ADMIN_ORIGIN, origins);
+  const port = Number(env.MUSE_ADMIN_PORT || 8789);
+  if (!Number.isInteger(port) || port < 1 || port > 65535)
+    throw fault("ADMIN_CONFIG_INVALID");
+  return {
+    ...(origins === undefined ? { origin: env.MUSE_ADMIN_ORIGIN } : { origins }),
+    host: env.MUSE_ADMIN_HOST || "127.0.0.1",
+    port,
+    auth: readJSON(
+      env.MUSE_ADMIN_AUTH_FILE ||
+        path.join(env.MUSE_SECRETS_DIR || "/app/secrets", "admin-auth.json"),
+    ),
+  };
+}
+function body(req, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let size = 0,
+      parts = [],
+      done = false;
+    const finish = (err, value) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      req.off("data", data);
+      req.off("end", end);
+      req.off("aborted", abort);
+      req.off("error", abort);
+      parts = [];
+      if (err) {
+        req.resume();
+        reject(err);
+      } else resolve(value);
+    };
+    const timer = setTimeout(() => finish(fault("BODY_TIMEOUT")), timeoutMs);
+    const abort = () => finish(fault("BAD_REQUEST"));
+    const data = (b) => {
+      size += b.length;
+      if (size > 65536) finish(fault("BODY_LIMIT"));
+      else parts.push(b);
+    };
+    const end = () => {
+      try {
+        const text = Buffer.concat(parts).toString("utf8");
+        const value = text ? JSON.parse(text) : {};
+        if (!value || typeof value !== "object" || Array.isArray(value))
+          throw 0;
+        finish(null, value);
+      } catch {
+        finish(fault("BAD_REQUEST"));
+      }
+    };
+    req.on("data", data);
+    req.on("end", end);
+    req.on("aborted", abort);
+    req.on("error", abort);
+    if (Number(req.headers["content-length"]) > 65536)
+      finish(fault("BODY_LIMIT"));
+  });
+}
+function sessionId(req) {
+  const values = (req.headers.cookie || "")
+    .split(";")
+    .map((x) => x.trim())
+    .filter((x) => x.startsWith(COOKIE + "="));
+  if (values.length !== 1) return "";
+  const id = values[0].slice(COOKIE.length + 1);
+  return /^[a-f0-9]{64}$/.test(id) ? id : "";
+}
+function shape(value, keys) {
+  if (Object.keys(value).some((k) => !keys.includes(k)))
+    throw fault("BAD_REQUEST");
+}
+async function createAdmin({
+  origin,
+  origins,
+  host = "127.0.0.1",
+  port = 8789,
+  auth: material,
+  controller,
+  operations,
+  accounts,
+  clock,
+  sessionTtlMs,
+  bodyTimeoutMs = 5000,
+}) {
+  const configured = validatedOrigins(origin, origins);
+  const limiter = { inflight: 0 };
+  const authorities = new Map(configured.map(url => [url.host, {
+    origin: url.origin,
+    auth: new AdminAuth(material, { clock, sessionTtlMs, limiter,
+      maxSessions: Math.floor(128 / configured.length),
+      maxFailures: Math.floor(256 / configured.length) }),
+    controlTimes: [],
+  }]));
+  const now = clock || Date.now;
+  const actions = ["pause", "resume", "observe", "approve", "policy_once", "policy_retry", "reset-login-breaker", "check", "archive", "test-notification"];
+  const accountActions = [...actions, "enable", "disable", "restore"];
+  function controlBudget(scope, emergency) {
+    scope.controlTimes = scope.controlTimes.filter(at => now() - at < 60000);
+    // No user-supplied account ID ever becomes a rate-limiter map key.
+    if (emergency) return;
+    if (scope.controlTimes.length >= 60) throw fault("RATE_LIMIT");
+    scope.controlTimes.push(now());
+  }
+  // Preload only fixed assets; missing assets are a startup error, not a partial UI.
+  const staticFiles = new Map(
+    Object.entries(assets).map(([url, [file, type]]) => [
+      url,
+      {
+        type,
+        content: fs.readFileSync(path.join(__dirname, "../public", file)),
+      },
+    ]),
+  );
+  const server = http.createServer(
+    { maxHeaderSize: 8192, requestTimeout: 10000, headersTimeout: 10000 },
+    async (req, res) => {
+      let forceClose = false;
+      const send = (status, value, extra = {}) => {
+        if (res.destroyed || res.writableEnded) return;
+        res.writeHead(status, {
+          ...securityHeaders,
+          "Content-Type": "application/json; charset=utf-8",
+          ...extra,
+          ...(forceClose ? { Connection: "close" } : {}),
+        });
+        res.end(JSON.stringify(value));
+      };
+      try {
+        let hosts = 0, originHeaders = 0;
+        for (let i = 0; i < req.rawHeaders.length; i += 2) {
+          const name = req.rawHeaders[i].toLowerCase();
+          if (name === "host") hosts++;
+          if (name === "origin") originHeaders++;
+        }
+        const scope = authorities.get(req.headers.host);
+        if (hosts !== 1 || originHeaders > 1 || !scope ||
+            (originHeaders && req.headers.origin !== scope.origin))
+          throw fault("FORBIDDEN");
+        const { auth } = scope;
+        if (
+          !req.url.startsWith("/") ||
+          req.url.includes("?") ||
+          req.url.includes("#")
+        )
+          throw fault("BAD_REQUEST");
+        if (req.method === "GET" && staticFiles.has(req.url)) {
+          const asset = staticFiles.get(req.url);
+          res.writeHead(200, {
+            ...securityHeaders,
+            "Content-Type": asset.type,
+          });
+          res.end(asset.content);
+          return;
+        }
+        const id = sessionId(req),
+          session = auth.get(id);
+        if (accounts && req.method === "GET" && req.url === "/api/accounts") {
+          if (!session) throw fault("UNAUTHORIZED");
+          send(200, accounts.snapshot());
+          return;
+        }
+        if (req.method === "GET" && req.url === "/api/ops") {
+          if (!session) throw fault("UNAUTHORIZED");
+          if (!operations) throw fault("NOT_READY");
+          send(200, operations.snapshot());
+          return;
+        }
+        if (req.method === "GET" && req.url === "/api/status") {
+          if (!session) throw fault("UNAUTHORIZED");
+          send(200, { ...controller.status(), csrfToken: session.csrf });
+          return;
+        }
+        const accountRoute = accounts && /^\/api\/accounts\/(default|[a-f0-9]{32})\/(session|check|select-vm|finish|label|control|remove)$/.exec(req.url);
+        const accountCreate = accounts && req.url === "/api/accounts";
+        if (
+          req.method !== "POST" ||
+          (!accountRoute && !accountCreate && ![
+            "/api/login",
+            "/api/logout",
+            "/api/session",
+            "/api/check",
+            "/api/select-vm",
+            "/api/finish",
+            "/api/ops/control",
+          ].includes(req.url))
+        ) {
+          send(404, { error: "NOT_FOUND" });
+          return;
+        }
+        if (req.headers.origin !== scope.origin) throw fault("FORBIDDEN");
+        if (
+          !/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(
+            req.headers["content-type"] || "",
+          ) ||
+          req.headers["content-encoding"]
+        )
+          throw fault("CONTENT_TYPE");
+        if (req.url !== "/api/login") {
+          if (!session) throw fault("UNAUTHORIZED");
+          if (req.headers["x-csrf-token"] !== session.csrf)
+            throw fault("FORBIDDEN");
+        }
+        const input = await body(req, bodyTimeoutMs);
+        // Expiry and logout can race a slow request body. Recheck before action.
+        if (req.url !== "/api/login" && auth.get(id) !== session)
+          throw fault("UNAUTHORIZED");
+        if (req.url === "/api/login") {
+          shape(input, ["password"]);
+          const created = await auth.login(
+            input.password,
+            req.socket.remoteAddress || "unknown",
+          );
+          auth.logout(id);
+          send(
+            200,
+            { ok: true },
+            {
+              "Set-Cookie": `${COOKIE}=${created.id}; Path=/; Secure; HttpOnly; SameSite=Strict`,
+            },
+          );
+          return;
+        }
+        if (req.url === "/api/logout") {
+          shape(input, []);
+          auth.logout(id);
+          send(
+            200,
+            { ok: true },
+            {
+              "Set-Cookie": `${COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`,
+            },
+          );
+          return;
+        }
+        if (req.url === "/api/ops/control") {
+          shape(input, ["action"]);
+          if (Object.keys(input).length !== 1 || !(accounts ? ["pause", "resume"] : actions).includes(input.action)) throw fault("BAD_REQUEST");
+          if (!operations) throw fault("NOT_READY");
+          controlBudget(scope, input.action === "pause");
+          const ops = await operations.control(input.action);
+          send(200, {ok:true, ops});
+          return;
+        }
+        if (accountCreate || accountRoute) {
+          const accountId = accountRoute?.[1];
+          const route = accountCreate ? "create" : accountRoute[2];
+          const fields = { create: ["label"], session: ["cookie"], check: [],
+            "select-vm": ["vmId", "revision"], finish: [], label: ["label"],
+            control: ["action"], remove: [] }[route];
+          shape(input, fields);
+          for (const key of fields) {
+            if (key === "revision" ? !Number.isSafeInteger(input[key]) : typeof input[key] !== "string")
+              throw fault("BAD_REQUEST");
+          }
+          if (route === "control" && !accountActions.includes(input.action))
+            throw fault("BAD_REQUEST");
+          controlBudget(scope, route === "control" && input.action === "pause");
+          let created;
+          switch (route) {
+            case "create": created = await accounts.create(input.label); break;
+            case "session": await accounts.save(accountId, input.cookie); break;
+            case "check": await accounts.check(accountId); break;
+            case "select-vm": await accounts.select(accountId, input.vmId, input.revision); break;
+            case "finish": await accounts.finish(accountId); break;
+            case "label": await accounts.rename(accountId, input.label); break;
+            case "control": await accounts.control(accountId, input.action); break;
+            case "remove": await accounts.remove(accountId); break;
+          }
+          send(200, { ok: true, ...(accountCreate ? {accountId: created.id} : {}), accounts: accounts.snapshot() });
+          return;
+        }
+        let result;
+        if (req.url === "/api/session") {
+          shape(input, ["cookie"]);
+          result = await controller.save(input.cookie);
+        }
+        if (req.url === "/api/select-vm") {
+          shape(input, ["vmId", "revision"]);
+          if (
+            typeof input.vmId !== "string" ||
+            !Number.isSafeInteger(input.revision)
+          )
+            throw fault("BAD_REQUEST");
+          result = await controller.select(input.vmId, input.revision);
+        }
+        if (req.url === "/api/check") {
+          shape(input, []);
+          result = await controller.check();
+        }
+        if (req.url === "/api/finish") {
+          shape(input, []);
+          result = await controller.finish();
+        }
+        send(200, { ...result, csrfToken: session.csrf });
+      } catch (e) {
+        const codes = {
+          UNAUTHORIZED: 401,
+          FORBIDDEN: 403,
+          BAD_REQUEST: 400,
+          CONTENT_TYPE: 415,
+          BODY_LIMIT: 413,
+          BODY_TIMEOUT: 408,
+          RATE_LIMIT: 429,
+          COOKIES_INVALID: 400,
+          BUSY: 409,
+          STALE_REVISION: 409,
+          VM_NOT_DISCOVERED: 409,
+          NO_SESSION: 409,
+          OBSERVE_PAUSE_REQUIRED: 409,
+          CHECK_SELECTED_VM_REQUIRED: 409,
+          STOPPING: 503,
+          PAUSE_REQUIRED: 409,
+          LOGIN_TERMINAL: 409,
+          EXPLICIT_VM_REQUIRED: 409,
+          STATE_WRITE_FAILED: 503,
+          STATE_CORRUPT: 503,
+          NOT_READY: 503,
+          ACCOUNT_NOT_FOUND: 409,
+          ACCOUNT_REQUIRED: 409,
+          ACCOUNT_LIMIT: 409,
+          VM_ALREADY_MANAGED: 409,
+          VM_BINDING_IMMUTABLE: 409,
+          ACCOUNT_DISABLED: 409,
+          ACCOUNT_REMOVED: 409,
+          GLOBAL_PAUSED: 409,
+          REGISTRY_CORRUPT: 503,
+          ACCOUNT_STORAGE_BLOCKED: 503,
+          LABEL_INVALID: 400,
+          INVALID_LABEL: 400,
+        };
+        const code = typeof e?.code === "string" && Object.hasOwn(codes, e.code)
+          ? e.code : "REQUEST_FAILED";
+        const status = codes[code] || 500;
+        // Never return caught messages, unknown codes, fragments or request bodies.
+        forceClose = true;
+        req.resume();
+        send(
+          status,
+          { error: code },
+          status === 429 ? { "Retry-After": "60" } : {},
+        );
+        // A slow sender must not retain an abandoned socket after the response.
+        res.once("finish", () => req.socket.destroy());
+      }
+    },
+  );
+  server.maxConnections = 64;
+  server.keepAliveTimeout = 5000;
+  server.on("clientError", (_, socket) => socket.destroy());
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  let stopping = false;
+  return {
+    address: () => server.address(),
+    healthy: () => server.listening && !stopping,
+    async stop() {
+      if (stopping) return;
+      stopping = true;
+      for (const { auth } of authorities.values()) auth.sessions.clear();
+      await new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections();
+      });
+    },
+  };
+}
+module.exports = { createAdmin, adminEnvironment, securityHeaders };

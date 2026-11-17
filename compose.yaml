@@ -1,0 +1,54 @@
+name: muse-approval-guard
+services:
+  guardian:
+    image: muse-approval-guard:0.7.0
+    build:
+      context: .
+      target: runtime
+    platform: linux/arm64
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 512m
+    cpus: 1.00
+    stop_grace_period: 30s
+    environment:
+      MUSE_CONFIG: /app/config/config.json
+      MUSE_DATA_DIR: /app/data
+      MUSE_SECRETS_DIR: /app/secrets
+      MUSE_ADMIN_ENABLED: "true"
+      MUSE_MULTI_ACCOUNT: "true"
+      MUSE_ADMIN_ORIGINS: '${MUSE_ADMIN_ORIGINS:-["https://muse-guard.example.com"]}'
+      NODE_OPTIONS: --max-old-space-size=256
+      MUSE_ADMIN_HOST: 0.0.0.0
+      MUSE_ADMIN_PORT: "8789"
+      MUSE_ADMIN_AUTH_FILE: /app/config/admin-auth.json
+    ports:
+      - "127.0.0.1:18761:8789"
+    volumes:
+      - type: bind
+        source: ./config
+        target: /app/config
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./secrets
+        target: /app/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data
+        target: /app/data
+        bind:
+          create_host_path: false
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

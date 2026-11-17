@@ -1,0 +1,16 @@
+{
+  "mode": "observe",
+  "intervalMs": 10000,
+  "autoLogin": false,
+  "sessionTouchEnabled": false,
+  "sessionTouchIntervalMs": 300000,
+  "vms": [],
+  "hostnames": [],
+  "decision": "allow_once",
+  "approvalStrategy": "strict",
+  "upstreamScope": "destination_domain",
+  "upstreamFallbackOnce": true,
+  "upstreamRetryPending": false,
+  "connectorsEnabled": false,
+  "timeoutMs": 15000
+}

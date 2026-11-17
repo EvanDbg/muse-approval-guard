@@ -1,0 +1,20 @@
+{
+  "name": "muse-approval-guard",
+  "version": "0.7.0",
+  "private": true,
+  "description": "Fail-closed standalone Muse approval service",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=22.13.0 <23"
+  },
+  "scripts": {
+    "test": "node --test --test-timeout=20000 --test-concurrency=1 test/*.test.cjs",
+    "fixture:ui": "node test/fixtures/onboarding-browser.cjs",
+    "admin:provision": "node scripts/provision-admin.cjs",
+    "start": "node src/main.cjs"
+  },
+  "dependencies": {
+    "sodium-native": "4.3.3",
+    "ws": "8.23.0"
+  }
+}

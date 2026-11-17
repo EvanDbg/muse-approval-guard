@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Muse · 私有运维</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <p class="eyebrow">MUSE GUARDIAN / PRIVATE</p>
+        <h1>把会话接入，<br />把决定留给你。</h1>
+        <p class="intro">
+          接入本身不会开启审批。运行时是否自动批准，由模式、暂停状态和有效策略共同决定。
+        </p>
+      </header>
+      <div id="fixture-banner" class="banner fixture" hidden>
+        离线合成演示 · 不是实际 Muse 连接 · 请勿输入真实凭据
+      </div>
+      <div id="message" role="status" aria-live="polite"></div>
+      <section id="login-panel" class="card">
+        <span class="tag">私有管理入口</span>
+        <h2>管理登录</h2>
+        <p>
+          输入本应用的管理密码，<strong>不是 Muse 密码</strong
+          >。管理会话过期后需重新登录。
+        </p>
+        <form id="login-form">
+          <label for="password">应用管理密码</label
+          ><input
+            id="password"
+            type="password"
+            autocomplete="current-password"
+            maxlength="1024"
+            required
+          /><button id="login-button" type="submit">登录管理页</button>
+        </form>
+        <p class="hint">请通过 SSH / SFTP 私下获取管理密码，不要发送到聊天。</p>
+      </section>
+      <div id="workspace" hidden>
+        <div class="toolbar">
+          <span id="safety" class="tag">observe · 已暂停</span>
+          <div>
+            <button id="refresh" class="secondary" type="button">
+              刷新状态</button
+            ><button id="logout" class="secondary" type="button">退出</button>
+          </div>
+        </div>
+        <section id="multi-panel" aria-labelledby="multi-title" hidden>
+          <div class="card global-controls">
+            <span class="eyebrow">MULTI ACCOUNT / 0.7.0</span>
+            <h2 id="multi-title">所有账号，各自独立运行。</h2>
+            <p>所有已启用账号可同时工作。下方选择<strong>仅切换展示</strong>，不会切换或激活工作进程。新建、启用、恢复和接入完成均不自动开始审批。</p>
+            <p id="global-state" class="tag" role="status"></p>
+            <div class="button-row">
+              <button id="global-pause" type="button">紧急暂停全部账号</button>
+              <button id="global-resume" type="button" class="secondary">解除全局暂停 · 不恢复任何账号…</button>
+            </div>
+            <p class="hint">紧急暂停不受检查或通知等待阻塞；已发出的请求仍可能完成。解除全局暂停后，各账号仍保持暂停，需逐个明确恢复。</p>
+          </div>
+          <section class="card" aria-label="账号列表与管理">
+            <h3>账号总览</h3>
+            <p id="accounts-health" class="hint" role="status"></p>
+            <ul id="account-list" class="account-list"></ul>
+            <label for="account-select">查看账号（仅切换展示）</label>
+            <select id="account-select"></select>
+            <label for="account-new-label">新账号标签（最多 80 字符）</label>
+            <input id="account-new-label" type="text" maxlength="80" autocomplete="off" />
+            <button id="account-create" type="button">创建账号 · 观察且暂停</button>
+            <p class="hint">创建不需要 Cookie；创建后保留当前查看账号，请主动选择新账号接入。</p>
+          </section>
+          <section id="account-management" class="card" aria-labelledby="account-heading" hidden>
+            <h2 id="account-heading"></h2>
+            <p id="account-state" class="hint"></p>
+            <label for="account-label">此账号标签（最多 80 字符）</label>
+            <input id="account-label" type="text" maxlength="80" autocomplete="off" />
+            <div class="button-row">
+              <button id="account-rename" type="button" class="secondary">保存标签</button>
+              <button id="account-enable" type="button" class="secondary">启用 · 保持暂停</button>
+              <button id="account-disable" type="button" class="secondary">停用此账号…</button>
+              <button id="account-remove" type="button" class="secondary">移除 · 保留历史…</button>
+              <button id="account-restore" type="button" class="secondary">恢复账号 · 保持暂停…</button>
+            </div>
+            <p class="hint">移除仅为软移除，不删除会话绑定或历史。首次完成接入后 VM 绑定不可更改；更换 VM 请创建独立账号，不能重复绑定已管理的 VM。</p>
+          </section>
+        </section>
+        <div id="account-detail">
+        <section id="ops-panel" aria-labelledby="ops-title" hidden>
+          <div class="section-heading">
+            <div><span class="eyebrow">OPERATIONS / 0.6.0</span><h2 id="ops-title">运行有据，控制有界。</h2></div>
+            <p class="hint">全部时间：Asia/Shanghai（上海）</p>
+          </div>
+          <p id="ops-health" class="hint" role="status">尚未读取运维快照</p>
+          <section class="card ops-overview" aria-label="运行总览">
+            <dl class="overview-grid">
+              <div><dt>运行状态</dt><dd id="ops-run"></dd></div>
+              <div><dt>上游状态</dt><dd id="ops-upstream"></dd></div>
+              <div><dt>处理进展</dt><dd id="ops-progress"></dd></div>
+              <div><dt>最近工作轮询</dt><dd id="ops-last-poll"></dd></div>
+              <div><dt>下次计划重试</dt><dd id="ops-next-retry"></dd></div>
+              <div><dt>最近原因</dt><dd id="ops-reason"></dd></div>
+            </dl>
+            <p id="ops-login" class="hint"></p>
+            <div class="button-row">
+              <button id="ops-pause" type="button">暂停后续请求</button>
+              <button id="ops-resume" type="button" class="secondary">恢复运行…</button>
+              <button id="ops-check" type="button" class="secondary">只读检查上游</button>
+            </div>
+            <p class="hint">暂停可在忙碌时立即接受：已发出的请求可能完成，但不会开始下一笔。只读检查不会登录、唤醒或审批。计划时间不是执行保证，暂停和保护会阻止重试。</p>
+          </section>
+          <div class="ops-grid">
+            <section class="card" aria-labelledby="policy-title">
+              <span class="step">POLICY / AUTHORIZATION</span><h3 id="policy-title">模式与有效策略</h3>
+              <p id="ops-policy-effective"></p><p id="ops-policy-scope" class="hint"></p><p id="ops-policy-interval" class="hint"></p>
+              <div class="button-row">
+                <button id="ops-observe" class="secondary" type="button">改为观察 · 保持暂停</button>
+                <button id="ops-approve" class="secondary" type="button">改为批准 · 保持暂停…</button>
+              </div>
+              <label for="ops-policy">准备应用的策略（不是当前生效值）</label>
+              <select id="ops-policy">
+                <option value="">请选择；当前可能为严格／上游策略</option>
+                <option value="policy_once">只允许单次 · allow_once</option>
+                <option value="policy_retry">三级重试 · always → once → offered</option>
+              </select>
+              <button id="ops-policy-apply" type="button">确认应用策略…</button>
+              <p class="hint">修改模式和策略必须先暂停并等待空闲，修改后仍暂停，需另行确认恢复。Cookie 接入：先暂停，再改为观察模式（observe）。</p>
+              <details><summary>策略边界与重试规则</summary>
+                <p>三级顺序固定：always → once → offered。先尝试配置范围的永久允许，再尝试单次允许；仍待处理时，仅采用当前上游唯一提供的有效范围。只允许单次的策略仅发送 allow_once。</p>
+                <p>每条记录保留最近 8 条尝试历史，不是总尝试上限。10 秒是轮后等待间隔，不是每笔固定间隔；失败可退避到更久，以计划时间为准。</p>
+                <p>改为单次允许<strong>不撤销历史永久规则</strong>。永久规则的撤销需在上游单独处理。</p>
+              </details>
+            </section>
+            <section class="card" aria-labelledby="session-title">
+              <span class="step">SESSION / KEEPALIVE</span><h3 id="session-title">会话保活</h3>
+              <p id="ops-session"></p>
+              <dl class="details-grid">
+                <div><dt>最近令牌签发</dt><dd id="ops-token-mint"></dd></div>
+                <div><dt>最近 Cookie 轮换</dt><dd id="ops-cookie-rotation"></dd></div>
+                <div><dt>最近保活尝试</dt><dd id="ops-touch"></dd></div>
+                <div><dt>下次计划保活</dt><dd id="ops-next-touch"></dd></div>
+              </dl>
+              <p id="ops-touch-error" class="hint"></p>
+              <p class="hint">暂无轮换记录不等于 Cookie 过期；已启用也不等于保活成功。这里仅展示事件时间，不显示 Cookie 或令牌。</p>
+              <button id="ops-reset" class="secondary" type="button">重置登录保护…</button>
+              <p class="hint">需暂停且空闲，先人工确认登录／验证码状态。重置后不自动恢复。</p>
+            </section>
+            <section class="card" aria-labelledby="notification-title">
+              <span class="step">NOTIFICATIONS / TELEGRAM</span><h3 id="notification-title">通知状态</h3>
+              <p id="ops-notifications"></p><p id="ops-notification-delivery"></p>
+              <dl class="details-grid"><div><dt>最近发送</dt><dd id="ops-notification-last"></dd></div></dl>
+              <p id="ops-notification-error" class="hint"></p>
+              <details><summary>当前告警（最近缓存，最多 100 条）</summary><ul id="ops-alerts" class="record-list"></ul></details>
+              <button id="ops-test-notification" class="secondary" type="button">发送真实测试消息…</button>
+              <p class="hint">需已启用并配置完成。确认后会向已配置接收方真实发送一条 Telegram 检查消息；不展示接收方、消息回执标识或原始错误。</p>
+            </section>
+            <section class="card" aria-labelledby="capacity-title">
+              <span class="step">STORAGE / MAINTENANCE</span><h3 id="capacity-title">容量与归档</h3>
+              <p id="ops-capacity"></p><p id="ops-archive-summary"></p>
+              <p class="hint">活动状态限制为 8 MiB / 10,000 条。归档摘要不代表这里列出了全部归档记录。</p>
+              <button id="ops-archive" class="secondary" type="button">归档已结束记录…</button>
+              <p class="hint">需暂停且空闲；保留待处理与不确定记录。归档后仍保持暂停，不会自动恢复审批。</p>
+            </section>
+          </div>
+          <div class="ops-grid">
+            <section class="card" aria-labelledby="pending-title">
+              <h3 id="pending-title">重试与待核对</h3><p id="ops-pending-count" class="hint"></p>
+              <p class="hint">显示最近原因、下次计划时间和累计尝试次数。等待重试与未知结果不是明确失败。</p>
+              <ol id="ops-pending" class="record-list"></ol>
+            </section>
+            <section class="card" aria-labelledby="history-title">
+              <h3 id="history-title">处理历史</h3><p id="ops-history-count" class="hint"></p>
+              <p class="hint">已批准但 scope 范围不一致，仍然是已批准，不应再次作为“未批准”处理。以下不是完整审计或全部归档。</p>
+              <ol id="ops-history" class="record-list"></ol>
+            </section>
+          </div>
+        </section>
+        <div class="section-heading"><div><span class="eyebrow">COOKIE / ONBOARDING</span><h2>安全接入工作会话</h2></div></div>
+        <section class="summary card" aria-label="接入状态">
+          <h2>会话状态</h2>
+          <p id="connection"></p>
+          <dl>
+            <div>
+              <dt>Cookie</dt>
+              <dd id="presence"></dd>
+            </div>
+            <div>
+              <dt>上次检查</dt>
+              <dd id="last-check"></dd>
+            </div>
+            <div>
+              <dt>当前工作 VM</dt>
+              <dd id="active-vm"></dd>
+            </div>
+          </dl>
+          <p class="hint">
+            页面不会显示
+            Cookie、密码或令牌。保存和完成都不会恢复轮询或开启审批。
+          </p>
+        </section>
+        <div class="steps">
+          <section class="card">
+            <span class="step">01 / SAVE</span>
+            <h2>保存 Cookie</h2>
+            <p>
+              粘贴新的 <code>hatch_sess</code> 原始值，或导入浏览器 Cookie
+              JSON（最多 64 KiB）。只接受 muse.ai 的会话。
+            </p>
+            <label for="cookie">会话 Cookie（仅暂存于当前页面）</label
+            ><input
+              id="cookie"
+              type="password"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              maxlength="65536"
+              placeholder="hatch_sess 的值，或 Cookie JSON"
+            /><label class="file-label" for="upload">或选择 JSON 文件</label
+            ><input id="upload" type="file" accept=".json,application/json" />
+            <p id="file-presence" class="hint">尚未选择文件</p>
+            <button id="save" type="button">保存 Cookie</button>
+            <p class="hint">
+              只保存，不联网。会清空之前的检查与 VM
+              选择；旧工作会话在完成前保持不变。
+            </p>
+          </section>
+          <section class="card">
+            <span class="step">02 / CHECK</span>
+            <h2>检查连接</h2>
+            <p>
+              主动读取 Muse 会话，获取可选
+              VM。不会替你选择第一台，也不会尝试账号密码登录。
+            </p>
+            <button id="check" type="button">检查连接（只读）</button>
+            <p class="hint">
+              选定 VM 后，需再点击一次此按钮，检查该 VM 的令牌、Noise
+              连接与审批列表读取权限。
+            </p>
+          </section>
+          <section class="card">
+            <span class="step">03 / SELECT</span>
+            <h2>选择 VM</h2>
+            <p>只允许选择本次检查发现的 VM。选择本身不访问 Muse。</p>
+            <label for="vm">目标 VM</label
+            ><select id="vm">
+              <option value="">请先检查连接</option></select
+            ><button id="select" type="button">确认选择</button>
+            <p id="selected-vm" class="hint">尚未选择 VM</p>
+          </section>
+          <section class="card finish">
+            <span class="step">04 / FINISH</span>
+            <h2>完成接入</h2>
+            <p>
+              将已检查的 Cookie 与选定 VM 一起交给工作进程。保持
+              <strong>observe + 已暂停</strong>。
+            </p>
+            <button id="finish" type="button">完成接入 · 不开启审批</button>
+            <p id="finish-state" class="hint">
+              需要选定 VM，并再次通过只读检查。
+            </p>
+          </section>
+        </div>
+        </div>
+      </div>
+      <footer>
+        私有接入 · 无第三方资源 · 不保存明文到浏览器存储<br />首次真实接入的上游响应格式仍需验证。
+      </footer>
+    </main>
+  </body>
+</html>
