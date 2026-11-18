@@ -3,390 +3,406 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Muse Approval Guard · 审批守卫控制台</title>
+    <title>Muse 审批守卫</title>
     <link rel="stylesheet" href="/style.css" />
     <script src="/app.js" defer></script>
   </head>
   <body>
-    <div class="app-bg" aria-hidden="true"></div>
-
     <div id="fixture-banner" class="banner fixture" hidden>
-      <span class="badge badge-warn">DEMO</span>
-      <span>离线合成演示环境 · 非真实 Muse 连接 · 请勿输入任何真实凭据</span>
+      <span class="badge badge-warn">演示模式</span>
+      <span>离线合成环境 · 非真实 Muse 连接 · 请勿输入真实凭据</span>
     </div>
 
-    <!-- 登录视图 -->
+    <!-- 顶部灵动胶囊通知（Dynamic Capsule Toast） -->
+    <div class="toast-region">
+      <div id="message-bar" class="capsule-toast" data-tone="info" hidden>
+        <span class="status-dot" aria-hidden="true"></span>
+        <div id="message" class="toast-text" role="status" aria-live="polite"></div>
+        <div id="message-actions" class="toast-actions"></div>
+        <button id="toast-close" class="toast-close" type="button" aria-label="关闭通知">×</button>
+      </div>
+    </div>
+
+    <!-- Apple ID 风格登录卡片 -->
     <section id="login-panel" class="auth-shell">
       <div class="auth-card card">
-        <div class="brand-lockup">
-          <div class="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-              <path d="m9 12 2 2 4-4" />
+        <div class="auth-hero">
+          <div class="app-squircle" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 21.5s7.5-3.8 7.5-9.5V5.4L12 2.5 4.5 5.4V12c0 5.7 7.5 9.5 7.5 9.5z" />
+              <path d="m8.8 12.1 2.2 2.2 4.3-4.5" />
             </svg>
           </div>
-          <div>
-            <p class="eyebrow">MUSE APPROVAL GUARD</p>
-            <h1>私有审批守卫控制台</h1>
-          </div>
+          <h1>Muse 审批守卫</h1>
+          <p class="auth-subtitle">
+            集中管理多账号会话保活与自动审批策略。<br />请输入本服务的私有管理密码（非 Muse 账号密码）。
+          </p>
         </div>
-        <p class="intro">
-          集中管理多账号 Muse 会话保活与自动审批策略。接入会话本身不会自动开启审批，运行行为严格受模式、暂停门闩与有效策略控制。
-        </p>
 
         <form id="login-form" class="auth-form">
-          <div class="field-head">
-            <label for="password">应用管理密码</label>
-            <span class="badge badge-neutral">非 Muse 账号密码</span>
-          </div>
+          <label for="password" class="sr-only">应用管理密码</label>
           <input
             id="password"
             type="password"
             autocomplete="current-password"
             maxlength="1024"
-            placeholder="输入本服务管理密码…"
+            placeholder="管理密码"
             required
           />
-          <button id="login-button" class="btn-primary btn-block" type="submit">登录控制台</button>
+          <button id="login-button" class="btn-primary btn-block" type="submit">继续登录</button>
         </form>
 
-        <div class="auth-footer">
-          <span>安全会话保护（Host-Only / Strict CSRF）</span>
-          <span>请通过私有安全渠道保管管理密码</span>
-        </div>
+        <p class="auth-caption">Host-Only 加密会话 · 请通过私有安全渠道保管密码</p>
       </div>
     </section>
 
-    <!-- 全局浮动通知条（不挤压顶栏布局） -->
-    <div class="toast-region">
-      <div id="message-bar" class="toast-bar" data-tone="info" hidden>
-        <span class="status-dot" aria-hidden="true"></span>
-        <div id="message" class="toast-text" role="status" aria-live="polite"></div>
-        <div id="message-actions" class="toast-actions"></div>
-        <button id="toast-close" class="toast-close secondary btn-compact" type="button" aria-label="关闭提示">×</button>
-      </div>
-    </div>
-
-    <!-- 登录后主工作台 -->
+    <!-- 主工作台 -->
     <div id="workspace" class="workspace-shell" hidden>
+      <!-- 毛玻璃粘性顶栏 -->
       <header class="topbar">
-        <div class="topbar-brand">
-          <div class="brand-mark brand-mark-sm" aria-hidden="true">
+        <div class="topbar-left">
+          <div class="app-squircle app-squircle-sm" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-              <path d="m9 12 2 2 4-4" />
+              <path d="M12 21.5s7.5-3.8 7.5-9.5V5.4L12 2.5 4.5 5.4V12c0 5.7 7.5 9.5 7.5 9.5z" />
+              <path d="m8.8 12.1 2.2 2.2 4.3-4.5" />
             </svg>
           </div>
           <div class="topbar-titles">
-            <span class="topbar-name">Muse Guard</span>
-            <span class="topbar-sub">Asia/Shanghai（上海时间）</span>
+            <span class="topbar-name">Muse 审批守卫</span>
+            <span class="topbar-tz">时区：Asia/Shanghai</span>
           </div>
           <span id="safety" class="tag">观察模式 · 已暂停</span>
         </div>
 
-        <div class="topbar-actions toolbar">
-          <button id="theme-toggle" class="secondary btn-compact" type="button" title="切换显示主题">主题：自动</button>
-          <button id="refresh" class="secondary btn-compact" type="button">刷新状态</button>
-          <button id="change-password" class="secondary btn-compact" type="button" hidden>修改密码</button>
-          <button id="logout" class="secondary btn-compact btn-ghost-danger" type="button">退出</button>
+        <div class="topbar-right toolbar">
+          <button id="mobile-global-pause" class="btn-pill btn-pill-danger mobile-only" type="button" hidden>全局急停</button>
+          <button id="theme-toggle" class="btn-pill" type="button" title="切换外观模式">外观：自动</button>
+          <button id="refresh" class="btn-pill" type="button">刷新</button>
+          <button id="change-password" class="btn-pill" type="button" hidden>密码</button>
+          <button id="logout" class="btn-pill btn-pill-quiet" type="button">退出</button>
         </div>
       </header>
 
+      <!-- 移动端首屏横向账号胶囊切换栏 -->
+      <nav id="mobile-account-bar" class="mobile-pill-strip" aria-label="移动端快速切换账号" hidden>
+        <div id="mobile-account-pills" class="mobile-pill-track"></div>
+      </nav>
+
       <main class="console-layout">
-        <!-- 左侧栏：多账号总控与快捷切换 -->
+        <!-- 桌面端 macOS 原生源列表侧边栏（移动端自动排在主视图下方） -->
         <aside id="multi-panel" class="console-sidebar" aria-labelledby="multi-title" hidden>
-          <div class="card sidebar-card global-controls">
-            <div class="card-head-compact">
-              <div>
-                <span class="eyebrow">GLOBAL LATCH</span>
-                <h2 id="multi-title">全局运行门闩</h2>
-              </div>
-              <span id="global-state" class="tag" role="status"></span>
+          <section class="sidebar-panel" aria-label="账号列表与管理">
+            <div class="sidebar-header">
+              <h2 class="sidebar-section-title">管理账号</h2>
+              <button id="toggle-create-account" class="btn-pill btn-pill-sm" type="button">+ 新建</button>
             </div>
-            <div class="button-stack">
-              <button id="global-pause" class="btn-danger" type="button">紧急暂停全部账号</button>
-              <button id="global-resume" class="secondary btn-compact" type="button">解除全局暂停 · 不恢复任何账号…</button>
-            </div>
-            <details class="info-disclosure">
-              <summary>查看全局暂停规则</summary>
-              <p>紧急暂停不受检查或通知等待阻塞；解除全局暂停后各账号仍保持暂停，需在对应账号内单独确认恢复。</p>
-            </details>
-          </div>
+            <p id="accounts-health" class="sidebar-meta" role="status"></p>
 
-          <section class="card sidebar-card" aria-label="账号列表与管理">
-            <div class="sidebar-title-row">
-              <h3>管理账号</h3>
-              <button id="toggle-create-account" class="secondary btn-compact" type="button">+ 新建账号</button>
-            </div>
-            <p id="accounts-health" class="hint-inline" role="status"></p>
-
-            <div id="create-account-drawer" class="inline-drawer" hidden>
-              <label for="account-new-label">新账号名称（最多 80 字符）</label>
+            <div id="create-account-drawer" class="apple-sheet-inline" hidden>
+              <label for="account-new-label">新账号名称</label>
               <div class="inline-form">
                 <input id="account-new-label" type="text" maxlength="80" autocomplete="off" placeholder="例如：主力号-JP" />
-                <button id="account-create" type="button">创建</button>
+                <button id="account-create" class="btn-primary btn-compact" type="button">添加</button>
               </div>
-              <p class="hint">新建账号默认为「观察 + 已暂停」，无需提前准备 Cookie。</p>
+              <p class="hint">新建后默认处于「观察 + 已暂停」安全态。</p>
             </div>
 
             <ul id="account-list" class="account-list"></ul>
 
-            <details class="info-disclosure quick-select-disclosure">
-              <summary>下拉选择器切换（键盘辅助）</summary>
-              <label for="account-select">选择查看账号（仅切换展示）</label>
+            <details class="apple-disclosure sidebar-select-fallback">
+              <summary>使用下拉框选择账号</summary>
+              <label for="account-select" class="sr-only">选择查看账号</label>
               <select id="account-select"></select>
             </details>
           </section>
+
+          <div class="sidebar-panel global-controls">
+            <div class="sidebar-header">
+              <div class="icon-heading">
+                <svg class="section-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                  <line x1="12" y1="8" x2="12" y2="12" />
+                  <line x1="12" y1="16" x2="12.01" y2="16" />
+                </svg>
+                <h2 id="multi-title" class="sidebar-section-title">全局安全门闩</h2>
+              </div>
+              <span id="global-state" class="tag" role="status"></span>
+            </div>
+            <div class="button-stack">
+              <button id="global-pause" class="btn-danger-soft" type="button">紧急暂停全部账号</button>
+              <button id="global-resume" class="secondary btn-compact" type="button">解除全局暂停 · 不恢复任何账号…</button>
+            </div>
+            <details class="apple-disclosure">
+              <summary>全局暂停说明</summary>
+              <p>紧急暂停不受网络等待阻塞；解除全局暂停后各子账号仍保持暂停，需逐个确认恢复。</p>
+            </details>
+          </div>
         </aside>
 
-        <!-- 右侧主舞台：当前选中账号工作台 -->
+        <!-- 主工作台（macOS 系统设置风格） -->
         <div id="account-detail" class="console-main" data-active-tab="overview">
-          <!-- 账号顶部上下文摘要栏 -->
-          <section class="card account-hero">
-            <div class="account-hero-main">
-              <div class="account-hero-titles">
-                <span id="account-mode-eyebrow" class="eyebrow">WORKSPACE</span>
+          <!-- 顶部账号标题栏与分段导航器 -->
+          <section class="stage-header card">
+            <div class="stage-header-top">
+              <div class="stage-titles">
                 <h2 id="account-heading">当前工作会话</h2>
-                <p id="account-state" class="hint-inline"></p>
+                <p id="account-state" class="stage-subtitle"></p>
               </div>
               <div id="hero-badges" class="badge-group"></div>
             </div>
 
-            <!-- 未完成接入时的智能引导条 -->
-            <div id="onboarding-guide-callout" class="callout callout-accent" hidden>
-              <div class="callout-body">
-                <strong id="onboarding-callout-title">此账号尚未完成 Muse 会话接入</strong>
-                <span id="onboarding-callout-desc">完成 Cookie 导入与目标 VM 验证后，即可启用保活与自动审批。</span>
+            <!-- 未完成接入提示横幅 -->
+            <div id="onboarding-guide-callout" class="apple-banner apple-banner-blue" hidden>
+              <div class="apple-banner-body">
+                <strong id="onboarding-callout-title">此账号尚未完成会话接入</strong>
+                <span id="onboarding-callout-desc">只需粘贴 Cookie 并点击目标 VM，两步即可完成绑定。</span>
               </div>
-              <button id="jump-to-onboarding" class="btn-compact" type="button">前往一键接入 →</button>
+              <button id="jump-to-onboarding" class="btn-primary btn-compact" type="button">开始接入 →</button>
             </div>
 
-            <!-- 工作区分段导航标签 -->
-            <nav class="segmented-tabs" aria-label="账号功能分区">
-              <button id="tab-btn-overview" class="tab-btn is-active" data-tab="overview" type="button">
+            <!-- Apple 经典滑动分段控件（Segmented Control） -->
+            <nav class="apple-segmented" aria-label="工作台视图切换">
+              <button id="tab-btn-overview" class="seg-item is-active" data-tab="overview" type="button">
                 <span>运行概览</span>
-                <span id="tab-badge-overview" class="tab-pill"></span>
+                <span id="tab-badge-overview" class="seg-pill"></span>
               </button>
-              <button id="tab-btn-onboarding" class="tab-btn" data-tab="onboarding" type="button">
+              <button id="tab-btn-onboarding" class="seg-item" data-tab="onboarding" type="button">
                 <span>会话接入</span>
-                <span id="tab-badge-onboarding" class="tab-pill"></span>
+                <span id="tab-badge-onboarding" class="seg-pill"></span>
               </button>
-              <button id="tab-btn-records" class="tab-btn" data-tab="records" type="button">
+              <button id="tab-btn-records" class="seg-item" data-tab="records" type="button">
                 <span>记录与告警</span>
-                <span id="tab-badge-records" class="tab-pill"></span>
+                <span id="tab-badge-records" class="seg-pill"></span>
               </button>
-              <button id="tab-btn-settings" class="tab-btn" data-tab="settings" type="button" hidden>
+              <button id="tab-btn-settings" class="seg-item" data-tab="settings" type="button" hidden>
                 <span>账号设置</span>
               </button>
             </nav>
           </section>
 
-          <!-- 运维数据面板（包含概览分区与记录分区） -->
+          <!-- 运维面板 -->
           <section id="ops-panel" aria-labelledby="ops-title" hidden>
-            <!-- 分区 1：运行概览与策略控制 -->
+            <!-- 视图 1：运行概览（macOS Inset Grouped List 风格） -->
             <div id="pane-overview" class="tab-pane">
-              <div class="pane-toolbar">
+              <div class="pane-meta-row">
                 <h3 id="ops-title" class="sr-only">运行状态与控制</h3>
-                <p id="ops-health" class="hint-inline" role="status">尚未读取运维快照</p>
+                <p id="ops-health" class="pane-caption" role="status">尚未读取运维快照</p>
               </div>
 
-              <section class="card ops-overview" aria-label="运行总览">
-                <div class="ops-action-header">
-                  <div>
-                    <span class="step">LIVE STATUS</span>
-                    <h3>工作进程与上游控制</h3>
+              <!-- 分组 1：工作进程与连接状态 -->
+              <section class="apple-group card ops-overview" aria-label="运行总览">
+                <div class="group-header">
+                  <div class="icon-heading">
+                    <svg class="section-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+                    </svg>
+                    <h3>工作进程与实时状态</h3>
                   </div>
-                  <div class="button-row button-row-tight">
-                    <button id="ops-pause" class="btn-amber" type="button">暂停后续请求</button>
-                    <button id="ops-resume" class="btn-primary" type="button">恢复运行…</button>
-                    <button id="ops-check" class="secondary" type="button">只读检查上游</button>
+                  <div class="action-cluster">
+                    <button id="ops-pause" class="btn-orange-soft btn-compact" type="button">暂停运行</button>
+                    <button id="ops-resume" class="btn-primary btn-compact" type="button">恢复运行…</button>
+                    <button id="ops-check" class="secondary btn-compact" type="button">检查上游</button>
                   </div>
                 </div>
 
-                <dl class="kpi-grid overview-grid">
-                  <div class="kpi-tile">
-                    <dt>运行状态</dt>
+                <dl class="inset-list overview-grid">
+                  <div class="inset-row">
+                    <dt>当前状态</dt>
                     <dd id="ops-run"></dd>
                   </div>
-                  <div class="kpi-tile">
+                  <div class="inset-row">
                     <dt>上游连接</dt>
                     <dd id="ops-upstream"></dd>
                   </div>
-                  <div class="kpi-tile">
-                    <dt>队列与核对</dt>
+                  <div class="inset-row">
+                    <dt>处理进展</dt>
                     <dd id="ops-progress"></dd>
                   </div>
-                  <div class="kpi-tile">
+                  <div class="inset-row">
                     <dt>最近工作轮询</dt>
                     <dd id="ops-last-poll" class="mono-text"></dd>
                   </div>
-                  <div class="kpi-tile">
+                  <div class="inset-row">
                     <dt>下次计划重试</dt>
                     <dd id="ops-next-retry" class="mono-text"></dd>
                   </div>
-                  <div class="kpi-tile">
-                    <dt>当前状态原因</dt>
+                  <div class="inset-row">
+                    <dt>状态原因</dt>
                     <dd id="ops-reason"></dd>
                   </div>
                 </dl>
-                <p id="ops-login" class="status-footnote"></p>
+                <p id="ops-login" class="group-footnote"></p>
               </section>
 
-              <div class="ops-grid">
-                <!-- 策略与模式 -->
-                <section class="card" aria-labelledby="policy-title">
-                  <div class="card-head-compact">
-                    <div>
-                      <span class="step">POLICY &amp; MODE</span>
-                      <h3 id="policy-title">审批模式与有效策略</h3>
+              <!-- 分组 2：审批模式与策略（单行设置条 + 运行中一键自动暂停切换） -->
+              <section class="apple-group card" aria-labelledby="policy-title">
+                <div class="group-header">
+                  <div class="icon-heading">
+                    <svg class="section-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="12" cy="12" r="3" />
+                      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                    </svg>
+                    <h3 id="policy-title">审批模式与有效策略</h3>
+                  </div>
+                </div>
+
+                <div class="settings-rows">
+                  <!-- 设置行 A：工作模式 -->
+                  <div class="setting-row">
+                    <div class="setting-info">
+                      <span class="setting-label">工作模式</span>
+                      <span class="setting-desc">观察模式仅监测不审批；批准模式按下方策略自动处理</span>
+                    </div>
+                    <div class="setting-control">
+                      <!-- 暂停时显示分段选择器 -->
+                      <div id="mode-segmented-wrap" class="mode-segmented">
+                        <button id="ops-observe" class="mode-seg-btn" type="button">观察模式</button>
+                        <button id="ops-approve" class="mode-seg-btn" type="button">批准模式…</button>
+                      </div>
+                      <!-- 运行中时显示一键“暂停并切换”按钮，消除两步操作 -->
+                      <button id="smart-mode-switch" class="secondary btn-compact" type="button" hidden>暂停并切换模式…</button>
+                      <button id="policy-quick-pause" class="sr-only" type="button">暂停</button>
+                      <span id="policy-lock-callout" hidden></span>
                     </div>
                   </div>
 
-                  <div id="policy-lock-callout" class="callout callout-warn" hidden>
-                    <span>运行中已锁定模式与策略修改，请先暂停工作进程。</span>
-                    <button id="policy-quick-pause" class="secondary btn-compact" type="button">一键暂停以修改</button>
-                  </div>
-
-                  <div class="kv-box">
-                    <p id="ops-policy-effective" class="kv-primary"></p>
-                    <div class="kv-meta">
-                      <span id="ops-policy-scope"></span>
-                      <span id="ops-policy-interval"></span>
+                  <!-- 设置行 B：当前生效策略 -->
+                  <div class="setting-row">
+                    <div class="setting-info">
+                      <span id="ops-policy-effective" class="setting-label"></span>
+                      <span class="setting-desc"><span id="ops-policy-scope"></span> · <span id="ops-policy-interval"></span></span>
                     </div>
-                  </div>
-
-                  <div class="sub-control-group">
-                    <span class="group-label">切换工作模式（保持暂停）</span>
-                    <div class="button-row button-row-equal">
-                      <button id="ops-observe" class="secondary" type="button">观察模式（不自动审批）</button>
-                      <button id="ops-approve" class="secondary" type="button">批准模式（按策略审批）…</button>
-                    </div>
-                  </div>
-
-                  <div class="sub-control-group">
-                    <label for="ops-policy">选择要应用的审批策略</label>
-                    <div class="inline-form">
-                      <select id="ops-policy">
-                        <option value="">请选择；当前可能为严格／上游策略</option>
-                        <option value="policy_once">只允许单次 · allow_once</option>
-                        <option value="policy_retry">三级重试 · always → once → offered</option>
+                    <div class="setting-control inline-control-pair">
+                      <label for="ops-policy" class="sr-only">选择审批策略</label>
+                      <select id="ops-policy" class="apple-select">
+                        <option value="">选择策略…</option>
+                        <option value="policy_once">仅单次允许 (allow_once)</option>
+                        <option value="policy_retry">三级重试 (always → once → offered)</option>
                       </select>
-                      <button id="ops-policy-apply" type="button">应用策略…</button>
+                      <button id="ops-policy-apply" class="btn-primary btn-compact" type="button">应用…</button>
+                      <button id="smart-policy-apply" class="secondary btn-compact" type="button" hidden>暂停并应用…</button>
                     </div>
                   </div>
+                </div>
 
-                  <details class="info-disclosure">
-                    <summary>策略边界与重试规则</summary>
-                    <p>三级顺序固定：always → once → offered。先尝试配置范围的永久允许，再尝试单次允许；仍待处理时，仅采用当前上游唯一提供的有效范围。只允许单次的策略仅发送 allow_once。</p>
-                    <p>每条记录保留最近 8 条尝试历史，不是总尝试上限。10 秒是轮后等待间隔，不是每笔固定间隔；失败可退避到更久，以计划时间为准。</p>
-                    <p>改为单次允许<strong>不撤销历史永久规则</strong>。永久规则的撤销需在上游单独处理。</p>
-                  </details>
-                </section>
+                <details class="apple-disclosure">
+                  <summary>查看策略优先级与重试说明</summary>
+                  <p>三级顺序固定：always → once → offered。先尝试配置范围的永久允许，再尝试单次允许；仍待处理时，仅采用当前上游唯一提供的有效范围。</p>
+                  <p>每条记录保留最近 8 条尝试历史，不是总尝试上限。10 秒是轮后等待间隔，失败自动退避。改为单次允许<strong>不撤销历史永久规则</strong>。</p>
+                </details>
+              </section>
 
-                <!-- 会话保活 -->
-                <section class="card" aria-labelledby="session-title">
-                  <span class="step">SESSION KEEPALIVE</span>
-                  <h3 id="session-title">会话保活与轮换</h3>
-                  <p id="ops-session" class="kv-primary"></p>
-                  <dl class="details-grid compact-dl">
-                    <div><dt>最近令牌签发</dt><dd id="ops-token-mint" class="mono-text"></dd></div>
-                    <div><dt>最近 Cookie 轮换</dt><dd id="ops-cookie-rotation" class="mono-text"></dd></div>
-                    <div><dt>最近保活尝试</dt><dd id="ops-touch" class="mono-text"></dd></div>
-                    <div><dt>下次计划保活</dt><dd id="ops-next-touch" class="mono-text"></dd></div>
-                  </dl>
-                  <p id="ops-touch-error" class="hint"></p>
-                  <div class="button-row">
+              <!-- 双栏分组：会话保活 + 通知与存储 -->
+              <div class="ops-grid">
+                <section class="apple-group card" aria-labelledby="session-title">
+                  <div class="group-header">
+                    <div class="icon-heading">
+                      <svg class="section-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4" />
+                      </svg>
+                      <h3 id="session-title">会话保活</h3>
+                    </div>
                     <button id="ops-reset" class="secondary btn-compact" type="button">重置登录保护…</button>
                   </div>
-                </section>
 
-                <!-- Telegram 通知 -->
-                <section class="card" aria-labelledby="notification-title">
-                  <span class="step">TELEGRAM ALERTS</span>
-                  <h3 id="notification-title">告警与通知投递</h3>
-                  <p id="ops-notifications" class="kv-primary"></p>
-                  <p id="ops-notification-delivery" class="hint-inline"></p>
-                  <dl class="details-grid compact-dl">
-                    <div><dt>最近成功发送</dt><dd id="ops-notification-last" class="mono-text"></dd></div>
+                  <p id="ops-session" class="group-lead"></p>
+                  <dl class="inset-list details-grid">
+                    <div class="inset-row"><dt>最近令牌签发</dt><dd id="ops-token-mint" class="mono-text"></dd></div>
+                    <div class="inset-row"><dt>最近 Cookie 轮换</dt><dd id="ops-cookie-rotation" class="mono-text"></dd></div>
+                    <div class="inset-row"><dt>最近保活尝试</dt><dd id="ops-touch" class="mono-text"></dd></div>
+                    <div class="inset-row"><dt>下次计划保活</dt><dd id="ops-next-touch" class="mono-text"></dd></div>
                   </dl>
-                  <p id="ops-notification-error" class="hint"></p>
-                  <div class="button-row">
-                    <button id="ops-test-notification" class="secondary btn-compact" type="button">发送真实测试消息…</button>
-                  </div>
+                  <p id="ops-touch-error" class="group-footnote"></p>
                 </section>
 
-                <!-- 容量与归档 -->
-                <section class="card" aria-labelledby="capacity-title">
-                  <span class="step">STORAGE &amp; ARCHIVE</span>
-                  <h3 id="capacity-title">存储水位与归档维护</h3>
-                  <p id="ops-capacity" class="kv-primary"></p>
-                  <div class="meter-stack">
-                    <div class="meter-row">
-                      <div class="meter-labels">
-                        <span>状态文件体积（上限 8 MiB）</span>
-                        <span id="meter-bytes-label" class="mono-text">0%</span>
+                <div class="stack-column">
+                  <section class="apple-group card" aria-labelledby="notification-title">
+                    <div class="group-header">
+                      <div class="icon-heading">
+                        <svg class="section-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+                          <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+                        </svg>
+                        <h3 id="notification-title">Telegram 通知</h3>
                       </div>
-                      <progress id="meter-bytes" class="capacity-meter" max="100" value="0"></progress>
+                      <button id="ops-test-notification" class="secondary btn-compact" type="button">发送测试…</button>
                     </div>
-                    <div class="meter-row">
-                      <div class="meter-labels">
-                        <span>活动记录条数（上限 10,000 条）</span>
-                        <span id="meter-records-label" class="mono-text">0%</span>
+                    <dl class="inset-list">
+                      <div class="inset-row"><dt>通道配置</dt><dd id="ops-notifications"></dd></div>
+                      <div class="inset-row"><dt>投递状态</dt><dd id="ops-notification-delivery"></dd></div>
+                      <div class="inset-row"><dt>最近发送</dt><dd id="ops-notification-last" class="mono-text"></dd></div>
+                    </dl>
+                    <p id="ops-notification-error" class="group-footnote"></p>
+                  </section>
+
+                  <section class="apple-group card" aria-labelledby="capacity-title">
+                    <div class="group-header">
+                      <div class="icon-heading">
+                        <svg class="section-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <ellipse cx="12" cy="5" rx="9" ry="3" />
+                          <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" />
+                          <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" />
+                        </svg>
+                        <h3 id="capacity-title">iCloud 式存储水位与归档</h3>
                       </div>
-                      <progress id="meter-records" class="capacity-meter" max="100" value="0"></progress>
+                      <button id="ops-archive" class="secondary btn-compact" type="button">归档记录…</button>
                     </div>
-                  </div>
-                  <p id="ops-archive-summary" class="hint"></p>
-                  <div class="button-row">
-                    <button id="ops-archive" class="secondary btn-compact" type="button">归档已结束记录…</button>
-                  </div>
-                </section>
+                    <p id="ops-capacity" class="group-lead"></p>
+                    <div class="meter-stack">
+                      <div class="meter-row">
+                        <div class="meter-labels">
+                          <span>状态体积（上限 8 MiB）</span>
+                          <span id="meter-bytes-label" class="mono-text">0%</span>
+                        </div>
+                        <progress id="meter-bytes" class="capacity-meter" max="100" value="0"></progress>
+                      </div>
+                      <div class="meter-row">
+                        <div class="meter-labels">
+                          <span>活动记录（上限 10,000 条）</span>
+                          <span id="meter-records-label" class="mono-text">0%</span>
+                        </div>
+                        <progress id="meter-records" class="capacity-meter" max="100" value="0"></progress>
+                      </div>
+                    </div>
+                    <p id="ops-archive-summary" class="group-footnote"></p>
+                  </section>
+                </div>
               </div>
             </div>
 
-            <!-- 分区 3：审批记录与告警 -->
+            <!-- 视图 3：记录与告警 -->
             <div id="pane-records" class="tab-pane">
               <div class="records-stack">
-                <section class="card" aria-labelledby="alerts-heading">
-                  <div class="card-head-compact">
-                    <div>
-                      <span class="step">ACTIVE ALERTS</span>
-                      <h3 id="alerts-heading">当前活动告警（最近缓存）</h3>
-                    </div>
+                <section class="apple-group card" aria-labelledby="alerts-heading">
+                  <div class="group-header">
+                    <h3 id="alerts-heading">当前活动告警（最近缓存）</h3>
                   </div>
                   <ul id="ops-alerts" class="record-list record-list-compact"></ul>
                 </section>
 
                 <div class="ops-grid">
-                  <section class="card" aria-labelledby="pending-title">
-                    <div class="card-head-compact">
-                      <div>
-                        <span class="step">RETRY QUEUE</span>
-                        <h3 id="pending-title">重试与待核对</h3>
-                      </div>
+                  <section class="apple-group card" aria-labelledby="pending-title">
+                    <div class="group-header">
+                      <h3 id="pending-title">重试与待核对</h3>
                       <span id="ops-pending-count" class="badge badge-neutral"></span>
                     </div>
-                    <p class="hint">等待重试与未知结果不是明确失败，将按退避计划继续核对。</p>
                     <ol id="ops-pending" class="record-list"></ol>
                   </section>
 
-                  <section class="card" aria-labelledby="history-title">
-                    <div class="card-head-compact">
-                      <div>
-                        <span class="step">DECISION HISTORY</span>
-                        <h3 id="history-title">处理历史</h3>
-                      </div>
+                  <section class="apple-group card" aria-labelledby="history-title">
+                    <div class="group-header">
+                      <h3 id="history-title">处理历史</h3>
                       <span id="ops-history-count" class="badge badge-neutral"></span>
                     </div>
 
                     <div class="filter-bar">
-                      <div class="filter-pills" role="group" aria-label="按状态筛选历史">
+                      <div class="filter-pills" role="group" aria-label="按状态筛选">
                         <button id="filter-all" class="pill-btn is-active" data-filter="all" type="button">全部</button>
                         <button id="filter-approved" class="pill-btn" data-filter="approved" type="button">已批准</button>
                         <button id="filter-pending" class="pill-btn" data-filter="uncertain" type="button">待核对</button>
-                        <button id="filter-mismatch" class="pill-btn" data-filter="mismatch" type="button">范围不一致</button>
+                        <button id="filter-mismatch" class="pill-btn" data-filter="mismatch" type="button">范围差异</button>
                       </div>
-                      <input id="history-search" type="search" autocomplete="off" placeholder="搜索记录 ID…" aria-label="搜索历史记录 ID" />
+                      <input id="history-search" class="spotlight-input" type="search" autocomplete="off" placeholder="搜索记录 ID…" aria-label="搜索记录 ID" />
                     </div>
 
                     <ol id="ops-history" class="record-list"></ol>
@@ -396,159 +412,157 @@
             </div>
           </section>
 
-          <!-- 分区 2：流线型会话接入向导 -->
-          <section id="pane-onboarding" class="tab-pane" aria-label="会话接入向导">
-            <section class="summary card onboarding-summary" aria-label="接入状态">
-              <div class="card-head-compact">
-                <div>
-                  <span class="eyebrow">SESSION ONBOARDING</span>
-                  <h2>Muse 会话状态与快捷接入</h2>
+          <!-- 视图 2：Apple 设置助理式 2 步会话接入 -->
+          <section id="pane-onboarding" class="tab-pane" aria-label="会话接入设置助理">
+            <!-- 已绑定账号展示 Apple ID 设备风格卡片，默认收起下方表单 -->
+            <section id="bound-device-card" class="card device-card" hidden>
+              <div class="device-card-main">
+                <div class="device-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
+                    <line x1="8" y1="21" x2="16" y2="21" />
+                    <line x1="12" y1="17" x2="12" y2="21" />
+                  </svg>
                 </div>
-                <span id="onboarding-progress-badge" class="tag">待导入会话</span>
-              </div>
-
-              <dl class="kpi-grid kpi-grid-4">
-                <div class="kpi-tile">
-                  <dt>Cookie 凭据</dt>
-                  <dd id="presence"></dd>
+                <div class="device-meta">
+                  <div class="device-title-row">
+                    <strong id="bound-device-name">已绑定工作 VM</strong>
+                    <span class="badge badge-ok">已激活绑定</span>
+                  </div>
+                  <p id="bound-device-sub" class="stage-subtitle">会话已接入。如需更换过期 Cookie，可展开下方更新向导。</p>
                 </div>
-                <div class="kpi-tile">
-                  <dt>连接状态</dt>
-                  <dd id="connection"></dd>
+                <div class="action-cluster">
+                  <button id="toggle-rebind-wizard" class="secondary btn-compact" type="button">更新会话 Cookie…</button>
+                  <button id="jump-to-overview" class="btn-primary btn-compact" type="button">返回运行概览</button>
                 </div>
-                <div class="kpi-tile">
-                  <dt>上次检查</dt>
-                  <dd id="last-check" class="mono-text"></dd>
-                </div>
-                <div class="kpi-tile">
-                  <dt>当前绑定 VM</dt>
-                  <dd id="active-vm" class="mono-text"></dd>
-                </div>
-              </dl>
-
-              <!-- 接入完成后的快捷下一步 -->
-              <div id="post-finish-callout" class="callout callout-ok" hidden>
-                <div class="callout-body">
-                  <strong>工作会话已完成接入（安全保持观察 + 已暂停）</strong>
-                  <span>如需开始自动处理审批，请前往「运行概览」确认策略、切换批准模式并恢复运行。</span>
-                </div>
-                <button id="jump-to-overview" class="btn-compact" type="button">前往运行概览 →</button>
               </div>
             </section>
 
-            <div class="wizard-grid steps">
-              <!-- 步骤 1：导入并一键检查 -->
-              <section id="wizard-step-1" class="card wizard-card">
-                <div class="wizard-step-head">
-                  <span class="step-num">01</span>
-                  <div>
-                    <span class="step">IMPORT COOKIE</span>
-                    <h2>保存 Cookie</h2>
+            <!-- 会话状态摘要行 -->
+            <section class="summary card apple-group" aria-label="接入状态">
+              <div class="group-header">
+                <h3>会话连接状态</h3>
+                <span id="onboarding-progress-badge" class="tag">待导入会话</span>
+              </div>
+              <dl class="inset-list kpi-grid-4">
+                <div class="inset-row"><dt>Cookie 凭据</dt><dd id="presence"></dd></div>
+                <div class="inset-row"><dt>连接校验</dt><dd id="connection"></dd></div>
+                <div class="inset-row"><dt>上次检查</dt><dd id="last-check" class="mono-text"></dd></div>
+                <div class="inset-row"><dt>绑定工作 VM</dt><dd id="active-vm" class="mono-text"></dd></div>
+              </dl>
+              <div id="post-finish-callout" hidden></div>
+            </section>
+
+            <!-- 2 步极简设置助理（已绑定时默认折叠，点击“更新会话 Cookie”展开） -->
+            <div id="wizard-collapsible" class="wizard-assistant">
+              <div class="wizard-grid steps">
+                <!-- 第 1 步：导入 Cookie -->
+                <section id="wizard-step-1" class="card wizard-card">
+                  <div class="wizard-step-head">
+                    <span class="step-badge">1</span>
+                    <div>
+                      <h2>导入 Muse 会话</h2>
+                      <p class="wizard-sub">粘贴 <code>hatch_sess</code> 值或拖入导出的 Cookie JSON</p>
+                    </div>
                   </div>
-                </div>
-                <p class="wizard-desc">
-                  粘贴 <code>hatch_sess</code> 原始值，或导入浏览器导出的 <code>muse.ai</code> Cookie JSON（≤ 64 KiB）。若当前运行在批准模式，请先切回「观察 + 已暂停」。
-                </p>
 
-                <label for="cookie">会话 Cookie（提交后立即从页面清空）</label>
-                <input id="cookie" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="65536" placeholder="粘贴 hatch_sess 值或 Cookie JSON 数组…" />
+                  <label for="cookie">会话凭据（提交后自动清除）</label>
+                  <input id="cookie" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="65536" placeholder="粘贴 hatch_sess 原始值或 JSON 数组…" />
 
-                <div id="dropzone" class="upload-dropzone">
-                  <label class="file-label" for="upload">或点击 / 拖拽 Cookie JSON 文件到此</label>
-                  <input id="upload" type="file" accept=".json,application/json" />
-                  <p id="file-presence" class="hint-inline">尚未选择文件</p>
-                </div>
-
-                <div class="button-row">
-                  <button id="save-and-check" class="btn-primary" type="button">保存并检查候选 VM</button>
-                  <button id="save" class="secondary" type="button">仅保存 Cookie</button>
-                </div>
-              </section>
-
-              <!-- 步骤 2：选定并一键验证 VM -->
-              <section id="wizard-step-2" class="card wizard-card">
-                <div class="wizard-step-head">
-                  <span class="step-num">02</span>
-                  <div>
-                    <span class="step">DISCOVER &amp; VERIFY VM</span>
-                    <h2>选择 VM 与检查连接</h2>
+                  <!-- Apple 风格无原生按钮文件拖放区 -->
+                  <div id="dropzone" class="apple-dropzone">
+                    <input id="upload" class="sr-file-input" type="file" accept=".json,application/json" />
+                    <label class="dropzone-label" for="upload">
+                      <svg class="dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                        <polyline points="17 8 12 3 7 8" />
+                        <line x1="12" y1="3" x2="12" y2="15" />
+                      </svg>
+                      <span class="dropzone-title">点击选择或拖入 Cookie JSON 文件</span>
+                      <span id="file-presence" class="dropzone-sub">尚未选择文件（≤ 64 KiB）</span>
+                    </label>
                   </div>
-                </div>
-                <p class="wizard-desc">
-                  从只读检查发现的列表中选择目标工作 VM，并验证其令牌、Noise 通道与审批列表读取权限。
-                </p>
 
-                <!-- 可视化 VM 卡片列表（支持一键选定并验证） -->
-                <div id="vm-cards" class="vm-card-list" aria-label="可选工作 VM 卡片"></div>
-
-                <details class="info-disclosure vm-manual-box">
-                  <summary>手动分步操作（下拉选择 VM / 单独检查连接）</summary>
-                  <label for="vm">目标 VM</label>
-                  <select id="vm">
-                    <option value="">请先检查连接</option>
-                  </select>
-                  <div class="button-row">
-                    <button id="check" class="secondary btn-compact" type="button">检查连接（只读）</button>
-                    <button id="select" class="secondary btn-compact" type="button">确认选择</button>
+                  <div class="wizard-actions">
+                    <button id="save-and-check" class="btn-primary btn-block" type="button">继续：保存并读取候选 VM</button>
                   </div>
-                </details>
+                </section>
 
-                <p id="selected-vm" class="status-footnote">尚未选择 VM</p>
-              </section>
+                <!-- 第 2 步：点击目标 VM 一键完成接入 -->
+                <section id="wizard-step-2" class="card wizard-card">
+                  <div class="wizard-step-head">
+                    <span class="step-badge">2</span>
+                    <div>
+                      <h2>选择工作 VM 并完成接入</h2>
+                      <p class="wizard-sub">点击目标 VM 将自动验证权限并完成安全绑定</p>
+                    </div>
+                  </div>
 
-              <!-- 步骤 3：完成接入 -->
-              <section id="wizard-step-3" class="card wizard-card finish wizard-card-wide">
-                <div class="wizard-finish-row">
-                  <div>
-                    <div class="wizard-step-head">
-                      <span class="step-num">03</span>
-                      <div>
-                        <span class="step">ACTIVATE SESSION</span>
-                        <h2>完成接入</h2>
+                  <div id="vm-cards" class="vm-card-list" aria-label="可选工作 VM"></div>
+
+                  <p id="selected-vm" class="group-footnote">尚未选择 VM</p>
+                  <p id="finish-state" class="hint-inline">需要选定 VM，并再次通过只读检查。</p>
+
+                  <!-- 分步调试控制收纳折叠（保留完整底层能力与测试契约） -->
+                  <details id="wizard-step-3" class="apple-disclosure finish">
+                    <summary>展开分步精细操作（保存 Cookie / 检查连接 / 选择 VM / 完成接入）</summary>
+                    <div class="manual-controls-box">
+                      <label for="vm">手动选择 VM</label>
+                      <select id="vm">
+                        <option value="">请先检查连接</option>
+                      </select>
+                      <div class="button-row">
+                        <button id="save" class="secondary btn-compact" type="button">保存 Cookie</button>
+                        <button id="check" class="secondary btn-compact" type="button">检查连接</button>
+                        <button id="select" class="secondary btn-compact" type="button">选择 VM</button>
+                        <button id="finish" class="btn-primary btn-compact" type="button">完成接入</button>
                       </div>
                     </div>
-                    <p class="wizard-desc">
-                      将通过只读验证的 Cookie 与目标 VM 交付给后台工作进程。交付后默认保持 <strong>观察模式 + 已暂停</strong>，不会擅自开始自动批准。
-                    </p>
-                    <p id="finish-state" class="hint-inline">需要选定 VM，并再次通过只读检查。</p>
-                  </div>
-                  <div class="wizard-finish-action">
-                    <button id="finish" class="btn-primary" type="button">完成接入 · 不开启审批</button>
-                  </div>
-                </div>
-              </section>
+                  </details>
+                </section>
+              </div>
             </div>
           </section>
 
-          <!-- 分区 4：当前账号设置（多账号模式） -->
-          <section id="pane-settings" class="tab-pane" aria-label="账号生命周期设置">
-            <section id="account-management" class="card" aria-labelledby="account-settings-title" hidden>
-              <span class="step">ACCOUNT SETTINGS</span>
-              <h3 id="account-settings-title">账号名称与生命周期管理</h3>
-
-              <div class="settings-section">
-                <label for="account-label">账号显示标签（最多 80 字符）</label>
-                <div class="inline-form">
-                  <input id="account-label" type="text" maxlength="80" autocomplete="off" />
-                  <button id="account-rename" type="button" class="secondary">保存标签</button>
-                </div>
+          <!-- 视图 4：账号设置（macOS 系统设置分组列表，单状态无冗余按钮） -->
+          <section id="pane-settings" class="tab-pane" aria-label="账号设置">
+            <section id="account-management" class="apple-group card" aria-labelledby="account-settings-title" hidden>
+              <div class="group-header">
+                <h3 id="account-settings-title">账号名称与生命周期</h3>
               </div>
 
-              <div class="settings-section">
-                <span class="group-label">工作进程启停控制</span>
-                <p class="hint">停用会立即停止该账号后台轮询与保活；重新启用后仍保持暂停状态。</p>
-                <div class="button-row">
-                  <button id="account-enable" type="button" class="secondary">启用 · 保持暂停</button>
-                  <button id="account-disable" type="button" class="secondary">停用此账号…</button>
+              <div class="settings-rows">
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <label for="account-label" class="setting-label">显示名称</label>
+                    <span class="setting-desc">用于在侧边栏与顶部胶囊中区分不同账号（最多 80 字符）</span>
+                  </div>
+                  <div class="setting-control inline-control-pair">
+                    <input id="account-label" type="text" maxlength="80" autocomplete="off" />
+                    <button id="account-rename" type="button" class="btn-primary btn-compact">保存</button>
+                  </div>
                 </div>
-              </div>
 
-              <div class="settings-section settings-danger">
-                <span class="group-label">软移除与恢复（永久保留去重历史）</span>
-                <p class="hint">移除仅为软移除，不删除历史记录或 VM 绑定。首次完成接入后 VM 绑定不可更改；如需管理另一台 VM 请新建独立账号。</p>
-                <div class="button-row">
-                  <button id="account-remove" type="button" class="secondary btn-ghost-danger">移除 · 保留历史…</button>
-                  <button id="account-restore" type="button" class="secondary">恢复账号 · 保持暂停…</button>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <span class="setting-label">后台工作进程</span>
+                    <span class="setting-desc">停用后停止该账号轮询与保活；重新启用后保持暂停状态</span>
+                  </div>
+                  <div class="setting-control">
+                    <button id="account-enable" type="button" class="btn-primary btn-compact">启用账号（保持暂停）</button>
+                    <button id="account-disable" type="button" class="secondary btn-compact">停用此账号…</button>
+                  </div>
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <span class="setting-label">归档与软移除</span>
+                    <span class="setting-desc">软移除不会删除去重历史或已绑定的 VM 记录，可随时恢复</span>
+                  </div>
+                  <div class="setting-control">
+                    <button id="account-remove" type="button" class="btn-danger-soft btn-compact">移除账号（保留历史）…</button>
+                    <button id="account-restore" type="button" class="btn-primary btn-compact">恢复此账号…</button>
+                  </div>
                 </div>
               </div>
             </section>
@@ -557,50 +571,58 @@
       </main>
 
       <footer class="workspace-footer">
-        <span>Muse Approval Guard · 零第三方外部资源 · 浏览器不持久化任何明文凭据</span>
-        <span>协议快照：muse-guardian · Fail-Closed 安全架构</span>
+        <span>Muse 审批守卫 · 零第三方外部资源 · 本地不存储任何明文凭据</span>
+        <span>Fail-Closed 安全架构</span>
       </footer>
     </div>
 
-    <!-- 修改管理密码模态弹窗 -->
+    <!-- Apple Sheet 风格修改密码弹窗 -->
     <div id="password-change-panel" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="password-change-title" hidden>
-      <section class="card modal-card">
-        <div class="card-head-compact">
-          <div>
-            <span class="eyebrow">SECURITY</span>
-            <h2 id="password-change-title">修改应用管理密码</h2>
-          </div>
+      <section class="modal-sheet">
+        <div class="sheet-header">
+          <h2 id="password-change-title">修改应用管理密码</h2>
+          <p class="sheet-desc">修改后所有已登录设备将立即退出并需重新登录，不影响后台账号运行。</p>
         </div>
-        <p class="wizard-desc">这是所有管理入口共用的管理密码（非 Muse 账号密码）。修改成功后全部现有登录会话立即失效，不会影响后台账号运行与审批状态。</p>
-        <p class="hint" id="password-rules">新密码至少 12 个 Unicode 字符，UTF-8 最多 1024 字节（服务端校验）；空格保留，不自动修剪。密码不会以明文保存，请自行保管。初始引导密码文件不会跟踪后续修改。</p>
 
-        <label for="current-password">当前管理密码</label>
-        <input id="current-password" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="off" />
+        <div class="sheet-body">
+          <p class="hint" id="password-rules">新密码至少 12 个 Unicode 字符，UTF-8 最多 1024 字节；空格保留。密码不会以明文保存，请自行保管。初始引导密码文件不会跟踪后续修改。</p>
 
-        <label for="new-password">新管理密码</label>
-        <input id="new-password" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" aria-describedby="password-rules" />
+          <label for="current-password">当前管理密码</label>
+          <input id="current-password" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="off" placeholder="输入当前密码" />
 
-        <label for="confirm-password">确认新管理密码</label>
-        <input id="confirm-password" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" />
+          <label for="new-password">新管理密码</label>
+          <input id="new-password" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" aria-describedby="password-rules" placeholder="至少 12 位字符" />
 
-        <p id="password-message" class="modal-feedback" role="status" aria-live="polite"></p>
+          <label for="confirm-password">确认新密码</label>
+          <input id="confirm-password" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" placeholder="再次输入新密码" />
 
-        <div class="button-row modal-actions">
-          <button id="cancel-password" type="button" class="secondary">取消并清空</button>
-          <button id="save-password" class="btn-primary" type="button">保存新密码并重新登录</button>
+          <p id="password-message" class="modal-feedback" role="status" aria-live="polite"></p>
+        </div>
+
+        <div class="apple-alert-actions">
+          <button id="cancel-password" type="button" class="alert-btn alert-btn-cancel">取消</button>
+          <button id="save-password" type="button" class="alert-btn alert-btn-confirm">保存密码</button>
         </div>
       </section>
     </div>
 
-    <!-- 敏感操作现代化确认模态弹窗 -->
+    <!-- iOS / macOS 原生毛玻璃居中确认框（340px Alert） -->
     <div id="confirm-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="confirm-title" hidden>
-      <section class="card modal-card modal-card-sm">
-        <span id="confirm-eyebrow" class="eyebrow">CONFIRM OPERATION</span>
-        <h2 id="confirm-title">请确认操作</h2>
-        <p id="confirm-body" class="modal-body-text"></p>
-        <div class="button-row modal-actions">
-          <button id="confirm-cancel" class="secondary" type="button">取消</button>
-          <button id="confirm-accept" class="btn-primary" type="button">确认执行</button>
+      <section class="apple-alert">
+        <div class="apple-alert-content">
+          <div id="confirm-icon" class="apple-alert-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+              <path d="M12 8v4" />
+              <path d="M12 16h.01" />
+            </svg>
+          </div>
+          <h2 id="confirm-title">确认操作</h2>
+          <p id="confirm-body" class="apple-alert-body"></p>
+        </div>
+        <div class="apple-alert-actions">
+          <button id="confirm-cancel" class="alert-btn alert-btn-cancel" type="button">取消</button>
+          <button id="confirm-accept" class="alert-btn alert-btn-confirm" type="button">确认</button>
         </div>
       </section>
     </div>

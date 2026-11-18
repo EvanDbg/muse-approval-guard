@@ -1,7 +1,7 @@
 "use strict";
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { createApp } = require("../public/app.js");
+const { createApp, humanTime } = require("../public/app.js");
 
 const A = "a".repeat(32), B = "b".repeat(32), C = "c".repeat(32);
 
@@ -89,25 +89,25 @@ function makeAccount(id, name, overrides = {}) {
 
 const response = (value, status = 200) => ({ ok: status < 400, status, json: async () => value });
 
-test("073 account cards switch display view directly without worker mutations", async () => {
+test("074 sidebar & mobile pills switch display view directly without worker mutations", async () => {
   const doc = dom(), calls = [];
   const data = { version: "0.7.0", multiAccount: true, globalPaused: false, storageBlocked: false, accounts: [makeAccount(A, "主号"), makeAccount(B, "副号")] };
   const app = createApp(doc, async (url, options) => {
     calls.push({ url, options });
-    if (url === "/api/status") return response({ multiAccount: true, csrfToken: "csrf-073" });
+    if (url === "/api/status") return response({ multiAccount: true, csrfToken: "csrf-074" });
     return response(data);
   }, { confirm: () => true });
   await app.refresh();
 
   assert.equal(doc.getElementById("account-select").value, A);
-  const secondCard = doc.getElementById("account-list").children[1];
-  secondCard.listeners.click();
+  assert.equal(doc.getElementById("mobile-account-pills").children.length, 2);
+  doc.getElementById("mobile-account-pills").children[1].listeners.click();
   assert.equal(doc.getElementById("account-select").value, B);
   assert.match(doc.getElementById("account-heading").textContent, /副号/);
-  assert.equal(calls.filter(c => c.options).length, 0, "card click never triggers backend mutation");
+  assert.equal(calls.filter(c => c.options).length, 0, "pill click never triggers backend mutation");
 });
 
-test("073 one-click saveAndCheck and VM card selectAndVerifyVM streamline onboarding while staying fail-closed", async () => {
+test("074 2-step Setup Assistant: saveAndCheck + selectVerifyAndFinish completes onboarding in 2 clicks without auto-resuming", async () => {
   const doc = dom(), calls = [];
   const stateData = {
     version: "0.7.0",
@@ -119,7 +119,7 @@ test("073 one-click saveAndCheck and VM card selectAndVerifyVM streamline onboar
   const app = createApp(doc, async (url, options) => {
     const body = options ? JSON.parse(options.body) : null;
     calls.push({ url, body });
-    if (url === "/api/status") return response({ multiAccount: true, csrfToken: "csrf-073" });
+    if (url === "/api/status") return response({ multiAccount: true, csrfToken: "csrf-074" });
     const acc = stateData.accounts[0];
     if (url === `/api/accounts/${A}/session`) {
       acc.onboarding.credentialConfigured = true;
@@ -130,60 +130,85 @@ test("073 one-click saveAndCheck and VM card selectAndVerifyVM streamline onboar
       if (acc.onboarding.selectedVM) acc.onboarding.vmChecked = true;
     } else if (url === `/api/accounts/${A}/select-vm`) {
       acc.onboarding.selectedVM = acc.onboarding.candidates.find(v => v.id === body.vmId);
+    } else if (url === `/api/accounts/${A}/finish`) {
+      acc.onboarding.finished = true;
+      acc.onboarding.activeVM = acc.onboarding.selectedVM;
     }
     return response(options ? { ok: true, accounts: stateData } : stateData);
   }, { confirm: () => true });
   await app.refresh();
 
+  // Click 1: Paste cookie and save+check
   doc.getElementById("cookie").value = "synthetic-hatch-sess";
   await doc.getElementById("save-and-check").listeners.click();
-
   assert.equal(doc.getElementById("cookie").value, "", "secret input wiped immediately");
-  assert.deepEqual(
-    calls.filter(c => c.body !== null).map(c => c.url),
-    [`/api/accounts/${A}/session`, `/api/accounts/${A}/check`],
-  );
   assert.equal(doc.getElementById("vm-cards").children.length, 2, "candidate VM cards rendered");
 
-  // Click the second VM card's "选定并验证此 VM" button
+  // Click 2: Click VM card "选定并完成接入" -> runs select-vm + check + finish, then folds wizard into Bound Device Card
   const vm2Button = doc.getElementById("vm-cards").children[1].children[1];
   await vm2Button.listeners.click();
 
   assert.deepEqual(
-    calls.filter(c => c.body !== null).slice(2).map(c => c.url),
-    [`/api/accounts/${A}/select-vm`, `/api/accounts/${A}/check`],
+    calls.filter(c => c.body !== null).map(c => c.url),
+    [
+      `/api/accounts/${A}/session`,
+      `/api/accounts/${A}/check`,
+      `/api/accounts/${A}/select-vm`,
+      `/api/accounts/${A}/check`,
+      `/api/accounts/${A}/finish`,
+    ],
   );
-  assert.equal(doc.getElementById("finish").disabled, false, "finish unlocked after 1-click VM verify");
-  assert.equal(calls.some(c => c.url.endsWith("/finish") || c.body?.action === "resume"), false, "never auto-finishes or auto-resumes");
+  assert.equal(doc.getElementById("bound-device-card").hidden, false, "bound device card shown");
+  assert.equal(doc.getElementById("wizard-collapsible").classList.contains("is-collapsed"), true, "wizard collapsed cleanly");
+  assert.equal(calls.some(c => c.body?.action === "resume"), false, "never auto-resumes");
 });
 
-test("073 create account quick-jump action, history filter/search, policy quick-pause and memory-only theme toggle", async () => {
+test("074 1-click pauseAndSwitchMode, pauseAndApplyPolicy, history filters, and humanTime formatting", async () => {
+  assert.equal(humanTime(null), "暂无");
+  assert.match(humanTime(Date.now() - 3000), /刚刚/);
+  assert.match(humanTime(Date.now() + 25000), /秒后/);
+
   const doc = dom(), calls = [];
   const stateData = {
     version: "0.7.0",
     multiAccount: true,
     globalPaused: false,
     storageBlocked: false,
-    accounts: [makeAccount(A, "运行号", { status: { paused: false, mode: "approve" }, onboarding: { finished: true } })],
+    accounts: [makeAccount(A, "运行号", { status: { paused: false, mode: "approve" }, onboarding: { finished: true, connection: "connected" } })],
   };
   const app = createApp(doc, async (url, options) => {
     const body = options ? JSON.parse(options.body) : null;
     calls.push({ url, body });
-    if (url === "/api/status") return response({ multiAccount: true, csrfToken: "csrf-073" });
+    if (url === "/api/status") return response({ multiAccount: true, csrfToken: "csrf-074" });
     if (url === "/api/accounts" && options) {
       stateData.accounts.push(makeAccount(C, body.label));
       return response({ ok: true, accountId: C, accounts: stateData });
     }
-    if (url === `/api/accounts/${A}/control` && body?.action === "pause") {
-      stateData.accounts[0].ops.status.paused = true;
-      stateData.accounts[0].onboarding.paused = true;
+    const acc = stateData.accounts[0];
+    if (url === `/api/accounts/${A}/control`) {
+      if (body.action === "pause") { acc.ops.status.paused = true; acc.onboarding.paused = true; }
+      if (body.action === "observe") { acc.ops.status.mode = "observe"; acc.onboarding.mode = "observe"; }
+      if (body.action === "policy_once") { acc.ops.policy.effective = "allow_once"; }
       return response({ ok: true, accounts: stateData });
     }
     return response(stateData);
   }, { confirm: () => true });
   await app.refresh();
 
-  // History filtering & search
+  // Single-state contextual buttons: running hides ops-resume and shows smart-mode-switch
+  assert.equal(doc.getElementById("ops-resume").classList.contains("is-contextual-hidden"), true);
+  assert.equal(doc.getElementById("smart-mode-switch").hidden, false);
+
+  // 1-click pause + switch to observe while running
+  await doc.getElementById("smart-mode-switch").listeners.click();
+  assert.deepEqual(
+    calls.filter(c => c.body !== null).map(c => c.body.action),
+    ["pause", "observe"],
+  );
+  assert.equal(stateData.accounts[0].ops.status.paused, true);
+  assert.equal(stateData.accounts[0].ops.status.mode, "observe");
+
+  // History filter & search
   assert.equal(doc.getElementById("ops-history").children.length, 3);
   doc.getElementById("filter-mismatch").listeners.click();
   assert.equal(doc.getElementById("ops-history").children.length, 1);
@@ -192,26 +217,7 @@ test("073 create account quick-jump action, history filter/search, policy quick-
   doc.getElementById("history-search").listeners.input();
   assert.equal(doc.getElementById("ops-history").children.length, 1);
 
-  // Policy quick-pause helper when running
-  assert.equal(doc.getElementById("policy-lock-callout").hidden, false);
-  await doc.getElementById("policy-quick-pause").listeners.click();
-  assert.equal(doc.getElementById("policy-lock-callout").hidden, true);
-
-  // Create account keeps current view until quick-jump button clicked
-  doc.getElementById("account-new-label").value = "新接入号";
-  await doc.getElementById("account-create").listeners.click();
-  assert.equal(doc.getElementById("account-select").value, A);
-  const quickJump = doc.getElementById("message-actions").children[0];
-  assert.ok(quickJump, "quick jump action rendered");
-  quickJump.listeners.click();
-  assert.equal(doc.getElementById("account-select").value, C);
-  assert.equal(doc.getElementById("account-detail").attributes["data-active-tab"], "onboarding");
-
-  // Theme cycling uses data-theme only
+  // Theme toggle uses data-theme only
   doc.getElementById("theme-toggle").listeners.click();
   assert.equal(doc.documentElement.attributes["data-theme"], "dark");
-  doc.getElementById("theme-toggle").listeners.click();
-  assert.equal(doc.documentElement.attributes["data-theme"], "light");
-  doc.getElementById("theme-toggle").listeners.click();
-  assert.equal(doc.documentElement.attributes["data-theme"], undefined);
 });

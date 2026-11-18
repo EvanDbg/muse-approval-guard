@@ -59,6 +59,26 @@ function formatTime(value) {
   return date.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }) + "（上海）";
 }
 
+function humanTime(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "暂无";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "暂无";
+  const hms = date.toLocaleTimeString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
+  const md = date.toLocaleDateString("zh-CN", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit" });
+  const diffSec = Math.round((Date.now() - value) / 1000);
+  if (diffSec < -2) {
+    const ahead = -diffSec;
+    if (ahead < 60) return `${ahead} 秒后 · ${hms}`;
+    if (ahead < 3600) return `${Math.round(ahead / 60)} 分钟后 · ${hms}`;
+    return `${md} ${hms}`;
+  }
+  if (diffSec < 12) return `刚刚 · ${hms}`;
+  if (diffSec < 60) return `${diffSec} 秒前 · ${hms}`;
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前 · ${hms}`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前 · ${hms}`;
+  return `${md} ${hms}`;
+}
+
 function label(map, key, fallback = "未知") { return Object.hasOwn(map, key) ? map[key] : fallback; }
 function count(value) { return Number.isSafeInteger(value) && value >= 0 ? value : 0; }
 function short(value) { return typeof value === "string" ? value.slice(0, 180) : "暂无"; }
@@ -97,13 +117,13 @@ const OP_CONFIRM = Object.freeze({
 });
 
 const OP_CONFIRM_META = Object.freeze({
-  resume: { title: "恢复工作进程", accept: "确认恢复运行" },
-  approve: { title: "切换到批准模式", accept: "切换为批准（保持暂停）" },
-  policy_once: { title: "应用单次允许策略", accept: "确认应用 allow_once" },
-  policy_retry: { title: "应用三级重试策略", accept: "确认应用三级重试" },
-  "reset-login-breaker": { title: "重置登录保护", accept: "确认重置保护" },
-  archive: { title: "归档已结束记录", accept: "确认执行归档" },
-  "test-notification": { title: "发送真实 Telegram 测试", accept: "确认发送测试消息" },
+  resume: { title: "恢复运行", accept: "恢复" },
+  approve: { title: "切换为批准模式", accept: "切换" },
+  policy_once: { title: "设为仅单次允许", accept: "应用策略" },
+  policy_retry: { title: "启用三级重试策略", accept: "应用策略" },
+  "reset-login-breaker": { title: "重置登录保护", accept: "重置" },
+  archive: { title: "归档已结束记录", accept: "归档" },
+  "test-notification": { title: "发送 Telegram 测试", accept: "发送" },
 });
 
 const OP_BUTTONS = Object.freeze({
@@ -143,7 +163,8 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   let passwordFlight = null, passwordAvailable = false, passwordView = 0;
   let activeTab = "overview", userPickedTab = false, themeMode = "auto";
   let historyFilter = "all", historyQuery = "";
-  let confirmResolver = null;
+  let rebindExpanded = false;
+  let confirmResolver = null, toastTimer = null;
 
   function closeConfirm(accepted = false) {
     const modal = $("confirm-modal");
@@ -159,13 +180,13 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     closeConfirm(false);
     const modal = $("confirm-modal");
     if (!modal) return Promise.resolve(false);
-    if ($("confirm-title")) $("confirm-title").textContent = meta.title || "请确认操作";
+    if ($("confirm-title")) $("confirm-title").textContent = meta.title || "确认操作";
     if ($("confirm-body")) $("confirm-body").textContent = text;
+    if ($("confirm-icon")) setAttr($("confirm-icon"), "data-danger", meta.danger ? "true" : "false");
     const acceptBtn = $("confirm-accept");
     if (acceptBtn) {
-      acceptBtn.textContent = meta.accept || "确认执行";
-      setClass(acceptBtn, "btn-danger", Boolean(meta.danger));
-      setClass(acceptBtn, "btn-primary", !meta.danger);
+      acceptBtn.textContent = meta.accept || "确认";
+      setClass(acceptBtn, "is-danger", Boolean(meta.danger));
     }
     modal.hidden = false;
     acceptBtn?.focus?.();
@@ -276,7 +297,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   }
 
   function clearAccountDetail() {
-    clearSecrets(); clearOps(); vmSignature = ""; labelOwner = "";
+    clearSecrets(); clearOps(); vmSignature = ""; labelOwner = ""; rebindExpanded = false;
     for (const id of ["connection", "presence", "last-check", "active-vm", "selected-vm", "finish-state", "safety", "account-heading", "account-state"])
       if ($(id)) $(id).textContent = "";
     $("vm")?.replaceChildren();
@@ -290,7 +311,6 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       if (targetTab) setTab(targetTab, true);
       return;
     }
-    // Selection never dispatches a worker mutation. Submitted IO retains its lock.
     epoch++; clearPassword(true); closeConfirm(false); selectedAccount = id; clearAccountDetail(); message("");
     if (targetTab) setTab(targetTab, true);
     renderAccounts(accounts);
@@ -309,10 +329,10 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       const upOk = ["ok", "healthy", "ready", "connected"].includes(up);
       const upBad = ["error", "blocked", "offline", "degraded"].includes(up);
       box.append(mk("span", `badge ${upBad ? "badge-danger" : upOk ? "badge-ok" : "badge-neutral"}`,
-        `上游：${label({ ok: "可用", connected: "已连接", healthy: "健康", ready: "就绪", idle: "待检", unknown: "未知", blocked: "已阻断", error: "异常", degraded: "降级", offline: "离线", connecting: "连接中" }, up, "待核对")}`));
+        `上游${label({ ok: "正常", connected: "已连", healthy: "健康", ready: "就绪", idle: "待检", unknown: "未知", blocked: "阻断", error: "异常", degraded: "降级", offline: "离线", connecting: "连接中" }, up, "待检")}`));
     }
     if (s.activeVM) {
-      box.append(mk("span", "badge badge-neutral mono-text", `VM: ${short(s.activeVM.name || s.activeVM.id).slice(0, 32)}`));
+      box.append(mk("span", "badge badge-neutral mono-text", short(s.activeVM.name || s.activeVM.id).slice(0, 28)));
     }
   }
 
@@ -329,13 +349,15 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     $("workspace").hidden = false;
     setClass($("workspace"), "is-multi", true);
     $("multi-panel").hidden = false;
+    if ($("mobile-account-bar")) $("mobile-account-bar").hidden = false;
+    if ($("mobile-global-pause")) $("mobile-global-pause").hidden = false;
 
     const gState = $("global-state");
-    gState.textContent = `${value.globalPaused ? "全局已暂停" : "各账号独立运行"}${value.storageBlocked ? " · 存储保护中" : ""}`;
+    gState.textContent = `${value.globalPaused ? "全局已暂停" : "独立运行中"}${value.storageBlocked ? " · 存储保护" : ""}`;
     setAttr(gState, "data-tone", value.storageBlocked ? "danger" : value.globalPaused ? "warn" : "ok");
     setClass(doc.querySelector?.(".global-controls"), "is-latched", value.globalPaused || value.storageBlocked);
 
-    $("accounts-health").textContent = `共 ${value.accounts.length} 个账号 · 点击卡片切换展示（缓存每 10 秒刷新）`;
+    $("accounts-health").textContent = `${value.accounts.length} 个账号 · 每 10 秒同步缓存`;
 
     const signature = JSON.stringify(value.accounts.map(a => [a.id, accountName(a)]));
     if (signature !== accountSignature) {
@@ -351,7 +373,11 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     $("account-select").value = selectedAccount;
 
     $("account-list").replaceChildren();
+    const mobileTrack = $("mobile-account-pills");
+    mobileTrack?.replaceChildren();
+
     for (const a of value.accounts) {
+      const tone = accountTone(a);
       const row = mk("li", "account-card-item");
       setClass(row, "is-selected", a.id === selectedAccount);
       setAttr(row, "tabindex", "0");
@@ -360,18 +386,15 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       const top = mk("div", "acct-card-top");
       const nameWrap = mk("div", "acct-name-wrap");
       const dot = mk("span", "acct-dot");
-      setAttr(dot, "data-tone", accountTone(a));
+      setAttr(dot, "data-tone", tone);
       const name = mk("strong", "", accountName(a));
       nameWrap.append(dot, name);
 
       const st = a.ops?.status || {};
-      const miniText = a.removed ? "已移除" : !a.enabled ? "已停用" : st.paused ? "已暂停" : st.mode === "approve" ? "批准运行" : "观察运行";
-      const mini = mk("span", "acct-mini-pill", miniText);
-      top.append(nameWrap, mini);
+      const miniText = a.removed ? "已移除" : !a.enabled ? "已停用" : st.paused ? "已暂停" : st.mode === "approve" ? "批准中" : "观察中";
+      top.append(nameWrap, mk("span", "acct-mini-pill", miniText));
 
-      const vmSuffix = a.onboarding?.activeVM ? ` · VM: ${short(a.onboarding.activeVM.name || a.onboarding.activeVM.id).slice(0, 28)}` : " · 待接入会话";
-      const summary = mk("p", "", accountSummary(a) + vmSuffix);
-
+      const summary = mk("p", "", accountSummary(a));
       row.addEventListener("click", () => selectAccount(a.id));
       row.addEventListener("keydown", e => {
         if (e?.key === "Enter" || e?.key === " ") {
@@ -379,19 +402,30 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
           selectAccount(a.id);
         }
       });
-
       row.append(top, summary);
       $("account-list").append(row);
+
+      if (mobileTrack) {
+        const pill = mk("button", "mobile-acct-pill");
+        setAttr(pill, "type", "button");
+        setClass(pill, "is-selected", a.id === selectedAccount);
+        const pDot = mk("span", "acct-dot");
+        setAttr(pDot, "data-tone", tone);
+        pill.append(pDot, mk("span", "", accountName(a)));
+        pill.addEventListener("click", () => selectAccount(a.id));
+        mobileTrack.append(pill);
+      }
     }
+
     if (!value.accounts.length) {
-      $("account-list").append(mk("li", "", "暂无账号，请点击右上角「+ 新建」创建；初始状态为观察且暂停。"));
+      $("account-list").append(mk("li", "", "暂无账号，点击右上角「+ 新建」添加；初始为观察且暂停。"));
     }
 
     const a = currentAccount();
     $("account-detail").hidden = !a;
     $("account-management").hidden = !a;
     if (a) {
-      $("account-heading").textContent = `正在查看：${accountName(a)}`;
+      $("account-heading").textContent = accountName(a);
       $("account-state").textContent = accountSummary(a);
       if (labelOwner !== a.id) { $("account-label").value = accountName(a); labelOwner = a.id; }
       render({ ...a.onboarding, mode: a.ops.status.mode, paused: a.ops.status.paused, csrfToken: state?.csrfToken, fixture: value.fixture });
@@ -412,11 +446,10 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     if (!text) return "info";
     if (/失败|无效|错误|过期|阻断|未通过|异常|限制|不允许/.test(text)) return "danger";
     if (/正在|请先|暂停中/.test(text)) return "warn";
-    if (/已保存|已选择|接入完成|已登录|已接受|通过|已修改/.test(text)) return "ok";
+    if (/已保存|已选择|接入完成|已登录|已接受|已生效|通过|已修改|已创建/.test(text)) return "ok";
     return "info";
   }
 
-  let toastTimer = null;
   function message(text, tone = null, quickAction = null) {
     if (toastTimer !== null) { environment.clearTimeout?.(toastTimer); toastTimer = null; }
     $("message").textContent = text;
@@ -429,13 +462,13 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       setAttr(bar, "data-tone", resolvedTone);
     }
     if (text && quickAction && actBox) {
-      const btn = mk("button", "secondary btn-compact", quickAction.label);
+      const btn = mk("button", "btn-pill btn-pill-sm", quickAction.label);
       setAttr(btn, "type", "button");
       btn.addEventListener("click", quickAction.onClick);
       actBox.append(btn);
     }
     if (text && realBrowserModal && resolvedTone === "ok" && !quickAction && bar) {
-      toastTimer = environment.setTimeout?.(() => { toastTimer = null; bar.hidden = true; }, 4500) ?? null;
+      toastTimer = environment.setTimeout?.(() => { toastTimer = null; bar.hidden = true; }, 4000) ?? null;
     }
   }
 
@@ -449,7 +482,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   function clearSecrets() {
     uploaded = "";
     for (const id of ["cookie", "upload", "password"]) if ($(id)) $(id).value = "";
-    if ($("file-presence")) $("file-presence").textContent = "尚未选择文件";
+    if ($("file-presence")) $("file-presence").textContent = "尚未选择文件（≤ 64 KiB）";
   }
 
   function clearOps() {
@@ -462,6 +495,8 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     if ($("tab-badge-overview")) $("tab-badge-overview").textContent = "";
     if ($("tab-badge-records")) $("tab-badge-records").textContent = "";
     if ($("policy-lock-callout")) $("policy-lock-callout").hidden = true;
+    if ($("smart-mode-switch")) $("smart-mode-switch").hidden = true;
+    if ($("smart-policy-apply")) $("smart-policy-apply").hidden = true;
   }
 
   function allowed(name) {
@@ -493,8 +528,31 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     $("finish").disabled = busy || !safe || !state?.vmChecked || !state?.selectedVM || state?.finished;
     for (const [id, name] of Object.entries(OP_BUTTONS)) if ($(id)) $(id).disabled = !allowed(name);
     if ($("policy-quick-pause")) $("policy-quick-pause").disabled = !allowed("pause");
-    $("ops-policy").disabled = !allowed("policy_once");
+
+    // Single-state contextual button visibility (eliminates paired disabled button noise)
+    if (ops?.status) {
+      const isPaused = Boolean(ops.status.paused);
+      setClass($("ops-pause"), "is-contextual-hidden", isPaused);
+      setClass($("ops-resume"), "is-contextual-hidden", !isPaused);
+      setClass($("ops-observe"), "is-active", state?.mode !== "approve");
+      setClass($("ops-approve"), "is-active", state?.mode === "approve");
+      if ($("mode-segmented-wrap")) $("mode-segmented-wrap").hidden = !isPaused;
+      if ($("smart-mode-switch")) {
+        $("smart-mode-switch").hidden = isPaused;
+        $("smart-mode-switch").disabled = busy || !allowed("pause");
+        $("smart-mode-switch").textContent = state?.mode === "approve" ? "暂停并切为观察" : "暂停并切为批准…";
+      }
+      if ($("ops-policy-apply")) $("ops-policy-apply").hidden = !isPaused;
+      if ($("smart-policy-apply")) {
+        $("smart-policy-apply").hidden = isPaused;
+        $("smart-policy-apply").disabled = busy || !allowed("pause") || !["policy_once", "policy_retry"].includes($("ops-policy")?.value);
+      }
+    }
+
+    // Allow selecting target policy in dropdown while running so 1-click "暂停并应用" works smoothly
+    $("ops-policy").disabled = busy || !state || !ops || Boolean(ops?.status?.busy);
     $("ops-policy-apply").disabled = !allowed($("ops-policy").value);
+
     if (multi) {
       const a = currentAccount(), available = !!a && a.enabled && !a.removed && !accounts?.storageBlocked && !accountStorageBlocked();
       const finished = state?.finished === true, boundID = state?.activeVM?.id;
@@ -504,6 +562,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       $("logout").disabled = busy;
       $("account-select").disabled = !state || !accounts?.accounts.length;
       $("global-pause").disabled = !state?.csrfToken || !!globalPauseFlight;
+      if ($("mobile-global-pause")) $("mobile-global-pause").disabled = $("global-pause").disabled;
       $("global-resume").disabled = !state?.csrfToken || busy || !accounts?.globalPaused || accounts?.storageBlocked;
       $("account-create").disabled = !state?.csrfToken || busy || accounts?.storageBlocked;
       $("account-rename").disabled = !a || busy || accounts?.storageBlocked;
@@ -511,6 +570,14 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       $("account-disable").disabled = !a || busy || !a.enabled || a.removed || accounts?.storageBlocked;
       $("account-remove").disabled = !a || busy || a.removed || accounts?.storageBlocked;
       $("account-restore").disabled = !a || busy || !a.removed || accounts?.storageBlocked;
+
+      // Single-state contextual buttons for Account Settings
+      if (a) {
+        setClass($("account-enable"), "is-contextual-hidden", a.removed || a.enabled);
+        setClass($("account-disable"), "is-contextual-hidden", a.removed || !a.enabled);
+        setClass($("account-remove"), "is-contextual-hidden", a.removed);
+        setClass($("account-restore"), "is-contextual-hidden", !a.removed);
+      }
     }
     renderVMCards();
   }
@@ -535,16 +602,16 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     if (!list.length) {
       const box = mk("div", "vm-empty-placeholder");
       if (!s.credentialConfigured) {
-        box.textContent = "请先在步骤 01 保存 Cookie 并检查候选 VM。";
+        box.textContent = "在左侧完成第 1 步后，此处将展示可选工作 VM。";
       } else if (s.connection !== "connected") {
-        const tip = mk("p", "", "Cookie 已保存，尚未拉取候选 VM 列表。");
-        const btn = mk("button", "secondary btn-compact", "立即检查候选 VM");
+        const tip = mk("p", "", "Cookie 已保存，点击下方读取可选工作 VM。");
+        const btn = mk("button", "secondary btn-compact", "读取候选 VM");
         setAttr(btn, "type", "button");
         btn.disabled = busy || !safe || !available;
         btn.addEventListener("click", () => action("/api/check", {}));
         box.append(tip, btn);
       } else {
-        box.textContent = "未发现可选工作 VM（或已绑定其他 VM）。";
+        box.textContent = "当前未发现可用工作 VM。";
       }
       container.append(box);
       return;
@@ -552,7 +619,6 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
 
     for (const vm of list) {
       const isSelected = s.selectedVM?.id === vm.id;
-      const isVerified = isSelected && s.vmChecked;
       const isFinishedBound = s.finished && s.activeVM?.id === vm.id;
 
       const card = mk("div", "vm-card");
@@ -561,20 +627,18 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       const info = mk("div", "vm-card-info");
       info.append(
         mk("span", "vm-card-title", vm.name ? short(vm.name) : "未命名工作 VM"),
-        mk("span", "vm-card-id mono-text", `ID: ${short(vm.id)}`)
+        mk("span", "vm-card-id mono-text", short(vm.id))
       );
 
       let rightNode;
       if (isFinishedBound) {
-        rightNode = mk("span", "badge badge-ok", "当前已激活绑定");
-      } else if (isVerified) {
-        rightNode = mk("span", "badge badge-ok", "验证通过 · 可在下方完成接入");
+        rightNode = mk("span", "badge badge-ok", "已绑定生效");
       } else {
-        const btn = mk("button", isSelected ? "btn-primary btn-compact" : "secondary btn-compact",
-          isSelected ? "继续验证此 VM" : "选定并验证此 VM");
+        const btn = mk("button", "btn-primary btn-compact",
+          isSelected && s.vmChecked ? "完成接入" : "选定并完成接入");
         setAttr(btn, "type", "button");
         btn.disabled = busy || !safe || !available || (multi && s.finished);
-        btn.addEventListener("click", () => selectAndVerifyVM(vm.id));
+        btn.addEventListener("click", () => selectVerifyAndFinish(vm.id));
         rightNode = btn;
       }
 
@@ -585,29 +649,38 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
 
   function updateWizardProgress(s) {
     const badge = $("onboarding-progress-badge");
+    const boundHealthy = Boolean(s.finished && s.connection !== "invalid");
     const step1 = !s.credentialConfigured || s.connection === "invalid";
-    const step2 = !step1 && (!s.selectedVM || !s.vmChecked) && !s.finished;
-    const step3 = !step1 && !step2 && !s.finished;
+    const step2 = !step1 && !s.finished;
+
     setClass($("wizard-step-1"), "is-current-step", step1);
     setClass($("wizard-step-2"), "is-current-step", step2);
-    setClass($("wizard-step-3"), "is-current-step", step3);
+
+    if ($("bound-device-card")) {
+      $("bound-device-card").hidden = !boundHealthy;
+      if (boundHealthy && $("bound-device-name")) {
+        $("bound-device-name").textContent = s.activeVM ? short(s.activeVM.name || s.activeVM.id) : "已绑定工作 VM";
+      }
+      if ($("toggle-rebind-wizard")) {
+        $("toggle-rebind-wizard").textContent = rebindExpanded ? "收起更新向导" : "更新会话 Cookie…";
+      }
+    }
+    setClass($("wizard-collapsible"), "is-collapsed", boundHealthy && !rebindExpanded);
+
     if (badge) {
-      badge.textContent = s.finished ? "已完成接入" : step3 ? "待确认完成接入" : step2 ? "待选定并验证 VM" : "待导入 Cookie";
+      badge.textContent = s.finished ? "已连接绑定" : step2 ? "请选择目标 VM" : "待导入会话";
       setAttr(badge, "data-tone", s.finished ? "ok" : "warn");
     }
     if ($("tab-badge-onboarding")) {
-      $("tab-badge-onboarding").textContent = s.finished ? "已接入" : "待接入";
-    }
-    if ($("post-finish-callout")) {
-      $("post-finish-callout").hidden = !s.finished || (!ops && !multi);
+      $("tab-badge-onboarding").textContent = s.finished ? "已绑定" : "待接入";
     }
     if ($("onboarding-guide-callout")) {
       const needsAttention = Boolean((ops || multi) && activeTab !== "onboarding" && (!s.finished || s.connection === "invalid"));
       $("onboarding-guide-callout").hidden = !needsAttention;
       if (needsAttention && $("onboarding-callout-title")) {
         $("onboarding-callout-title").textContent = s.connection === "invalid"
-          ? "当前 Muse 会话已失效，请更新 Cookie"
-          : "此账号尚未完成 Muse 会话接入";
+          ? "Muse 会话已失效，请更新 Cookie"
+          : "此账号尚未完成会话接入";
       }
     }
   }
@@ -621,14 +694,14 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     if (!multi && ops) $("ops-panel").hidden = false;
     $("fixture-banner").hidden = !s.fixture;
     if (!multi) {
-      $("account-heading").textContent = s.fixture ? "离线接入演示工作台" : "单实例管理工作台";
+      $("account-heading").textContent = s.fixture ? "离线接入演示" : "主工作会话";
       $("account-state").textContent = `${s.mode === "approve" ? "批准模式" : "观察模式"} · ${s.paused ? "已暂停" : "运行中"}`;
     }
     safety();
     renderHeroBadges(s, ops);
-    $("connection").textContent = label({ connected: "连接检查通过", untested: "尚未检查连接", invalid: "会话无效，请更新 Cookie", error: "检查失败，请稍后重试；不会自动登录" }, s.connection, "尚未检查连接");
-    $("presence").textContent = s.credentialConfigured ? "已保存（不显示内容）" : "尚未保存";
-    $("last-check").textContent = formatTime(s.lastCheck);
+    $("connection").textContent = label({ connected: "连接检查通过", untested: "尚未检查连接", invalid: "会话无效，请更新 Cookie", error: "检查失败，请稍后重试" }, s.connection, "尚未检查连接");
+    $("presence").textContent = s.credentialConfigured ? "已保存（已隐藏）" : "尚未保存";
+    $("last-check").textContent = humanTime(s.lastCheck);
     $("active-vm").textContent = s.activeVM ? short(s.activeVM.name || s.activeVM.id) : "尚未激活";
 
     const list = (s.candidates || []).filter(vm => !multi || !s.activeVM || vm.id === s.activeVM.id);
@@ -645,8 +718,8 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       $("vm").value = multi ? (s.selectedVM?.id || "") : list.some(v => v.id === previous) ? previous : s.selectedVM?.id || "";
       vmSignature = signature;
     }
-    $("selected-vm").textContent = s.selectedVM ? `已选择：${short(s.selectedVM.name || s.selectedVM.id)}${s.vmChecked ? " · 只读检查通过" : " · 请再次检查连接"}` : "尚未选择 VM";
-    $("finish-state").textContent = s.finished ? "已完成接入。接入完成时保持 observe + 已暂停；当前运行模式以运行概览面板为准。" : "需要选定 VM，并再次通过只读检查。";
+    $("selected-vm").textContent = s.selectedVM ? `已选择：${short(s.selectedVM.name || s.selectedVM.id)}${s.vmChecked ? " · 只读验证通过" : " · 待只读验证"}` : "尚未选择 VM";
+    $("finish-state").textContent = s.finished ? "已完成接入（默认保持观察 + 已暂停）。" : "选择目标 VM 后将自动完成验证与绑定。";
 
     updateWizardProgress(s);
     syncTabs();
@@ -688,9 +761,9 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     const result = v => label({ approved: "已批准", allowed: "已批准", uncertain: "结果待核对", pending: "待处理", denied: "已拒绝", rejected: "已拒绝", expired: "已过期", timed_out: "已超时", cancelled: "已取消", canceled: "已取消", dismissed: "已关闭" }, v, "状态待核对");
     listRows("ops-history", filtered, a => [
       short(a.id),
-      `${result(a.status)} · ${decision(a.decision)} · ${label({ mismatch: "范围不一致（不是未批准）", verified: "范围已核对", not_applicable: "单次允许无需永久范围", unknown: "范围待核对" }, a.scopeConformity, "范围暂无核对结果")}`,
-      `累计尝试 ${count(a.totalAttempts)} · 累计轮次 ${count(a.totalCycles)} · ${a.archived ? "已归档" : "活动状态文件"}`,
-      `记录时间：${formatTime(a.at)}`
+      `${result(a.status)} · ${decision(a.decision)} · ${label({ mismatch: "范围不一致（不是未批准）", verified: "范围已核对", not_applicable: "单次允许", unknown: "范围待核对" }, a.scopeConformity, "范围暂无核对")}`,
+      `尝试 ${count(a.totalAttempts)} 次 · 轮次 ${count(a.totalCycles)} · ${a.archived ? "已归档" : "活动记录"}`,
+      humanTime(a.at)
     ]);
   }
 
@@ -698,45 +771,44 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     if (!state || !["0.6.0", ...(multi ? ["0.7.0"] : [])].includes(value?.version) || !value.status || !value.policy || !value.session || !value.capacity || !value.notifications || !Array.isArray(value.pending) || !Array.isArray(value.history)) return false;
     ops = value;
     const s = value.status, p = value.policy, session = value.session, n = value.notifications, c = value.capacity;
-    // Only synchronize operation gates; never rebuild Cookie or VM inputs on ops polls.
     state = { ...state, mode: s.mode, paused: s.paused };
     safety();
     renderHeroBadges(state, value);
     updateWizardProgress(state);
 
     $("ops-panel").hidden = false;
-    $("ops-health").textContent = "最近缓存快照 · 页面约每 10 秒自动读取（不触发上游联网请求）";
-    $("ops-run").textContent = `${s.paused ? "已暂停" : "运行中"} · ${s.mode === "approve" ? "批准模式" : "观察模式"} · ${s.busy ? "正在处理" : "空闲"}`;
-    $("ops-upstream").textContent = label({ ok: "可用", connected: "已连接", healthy: "可用", ready: "就绪", idle: "尚未检查", unknown: "未知", blocked: "已阻断", error: "异常", degraded: "降级", offline: "离线", connecting: "连接中" }, s.upstream, "未知／待核对");
-    $("ops-progress").textContent = `待核对 ${count(s.uncertain)} · 等待重试 ${count(s.retryWaiting)} · 范围差异 ${count(s.approvedScopeMismatch)}${s.readbackDegraded ? " · 回读降级" : ""}`;
-    $("ops-last-poll").textContent = formatTime(s.lastPoll);
-    $("ops-next-retry").textContent = formatTime(s.nextRetryAt);
+    $("ops-health").textContent = "最近缓存快照 · 每 10 秒自动同步（不主动连接上游）";
+    $("ops-run").textContent = `${s.paused ? "已暂停" : "运行中"} · ${s.mode === "approve" ? "批准模式" : "观察模式"} · ${s.busy ? "处理中" : "空闲"}`;
+    $("ops-upstream").textContent = label({ ok: "正常", connected: "已连接", healthy: "健康", ready: "就绪", idle: "尚未检查", unknown: "未知", blocked: "已阻断", error: "异常", degraded: "降级", offline: "离线", connecting: "连接中" }, s.upstream, "未知／待核对");
+    $("ops-progress").textContent = `待核对 ${count(s.uncertain)} · 待重试 ${count(s.retryWaiting)} · 范围差异 ${count(s.approvedScopeMismatch)}${s.readbackDegraded ? " · 回读降级" : ""}`;
+    $("ops-last-poll").textContent = humanTime(s.lastPoll);
+    $("ops-next-retry").textContent = humanTime(s.nextRetryAt);
     $("ops-reason").textContent = reason(s.reason);
-    $("ops-login").textContent = s.login?.terminal ? `登录保护已触发 · ${reason(s.login.terminal)}` : s.login?.otpUncertain ? "验证码结果不确定，请人工核对" : "登录保护正常（未触发阻断）";
+    $("ops-login").textContent = s.login?.terminal ? `登录保护已触发 · ${reason(s.login.terminal)}` : s.login?.otpUncertain ? "验证码结果不确定，请人工核对" : "登录保护正常";
 
     if ($("policy-lock-callout")) $("policy-lock-callout").hidden = Boolean(s.paused);
-    $("ops-policy-effective").textContent = label({ retry_always: "三级重试：always → once → offered", allow_once: "仅单次允许：只发送 allow_once", strict: "严格策略（按服务端匹配规则）", upstream: "上游策略（按服务端配置）" }, p.effective);
-    $("ops-policy-scope").textContent = `配置范围：${short(p.scope)}`;
-    $("ops-policy-interval").textContent = `轮询间隔：${duration(p.intervalMs)}`;
+    $("ops-policy-effective").textContent = label({ retry_always: "三级重试：always → once → offered", allow_once: "仅单次允许：allow_once", strict: "严格策略（服务端规则）", upstream: "上游策略（服务端配置）" }, p.effective);
+    $("ops-policy-scope").textContent = `范围：${short(p.scope)}`;
+    $("ops-policy-interval").textContent = `轮询：${duration(p.intervalMs)}`;
     if (!policyDirty && doc.activeElement !== $("ops-policy")) $("ops-policy").value = p.effective === "retry_always" ? "policy_retry" : p.effective === "allow_once" ? "policy_once" : "";
 
-    $("ops-session").textContent = `${session.enabled ? "已启用保活" : "保活未启用"} · 间隔 ${duration(session.intervalMs)} · 连续失败 ${count(session.touchFailures)}`;
-    $("ops-token-mint").textContent = formatTime(session.lastTokenMint);
-    $("ops-cookie-rotation").textContent = formatTime(session.lastCookieRotation);
-    $("ops-touch").textContent = formatTime(session.lastTouch);
-    $("ops-next-touch").textContent = formatTime(session.nextTouchAt);
-    $("ops-touch-error").textContent = session.lastTouchError ? `最近保活失败 · ${reason(session.lastTouchError)}` : "暂无保活错误记录";
+    $("ops-session").textContent = `${session.enabled ? "已启用自动保活" : "保活未启用"} · 间隔 ${duration(session.intervalMs)} · 连续失败 ${count(session.touchFailures)}`;
+    $("ops-token-mint").textContent = humanTime(session.lastTokenMint);
+    $("ops-cookie-rotation").textContent = humanTime(session.lastCookieRotation);
+    $("ops-touch").textContent = humanTime(session.lastTouch);
+    $("ops-next-touch").textContent = humanTime(session.nextTouchAt);
+    $("ops-touch-error").textContent = session.lastTouchError ? `最近保活异常 · ${reason(session.lastTouchError)}` : "保活运行正常";
 
-    $("ops-notifications").textContent = `${n.enabled ? "已启用" : "未启用"} · ${n.configured ? "已配置完整" : "未配置完整"}`;
-    $("ops-notification-delivery").textContent = `${label({ disabled: "发送已禁用", idle: "暂无投递结果", pending: "等待发送", ok: "最近投递成功", failed: "最近投递失败" }, n.delivery)} · 队列待发 ${count(n.pending)}`;
-    $("ops-notification-last").textContent = formatTime(n.lastSentAt);
-    $("ops-notification-error").textContent = n.lastError ? "最近发送失败；请检查服务端通知配置（不展示原始错误）。" : "暂无发送错误记录";
+    $("ops-notifications").textContent = `${n.enabled ? "已启用" : "未启用"} · ${n.configured ? "已就绪" : "未配置完整"}`;
+    $("ops-notification-delivery").textContent = `${label({ disabled: "已禁用", idle: "暂无新投递", pending: "等待发送", ok: "投递正常", failed: "最近投递失败" }, n.delivery)} · 待发 ${count(n.pending)}`;
+    $("ops-notification-last").textContent = humanTime(n.lastSentAt);
+    $("ops-notification-error").textContent = n.lastError ? "最近发送失败，请检查服务端通知配置。" : "通知通道正常";
 
     const activeAlerts = Array.isArray(n.active) ? n.active : [];
-    listRows("ops-alerts", activeAlerts, a => [reason(a.code), `开始：${formatTime(a.since)} · 最近发送：${formatTime(a.lastSentAt)}`]);
+    listRows("ops-alerts", activeAlerts, a => [reason(a.code), `开始：${humanTime(a.since)} · 最近通知：${humanTime(a.lastSentAt)}`]);
 
-    $("ops-capacity").textContent = `${c.warning ? "容量预警" : "容量正常"} · 状态 ${bytes(c.stateBytes)} / ${bytes(c.limitBytes)} · 记录 ${count(c.submissions)} / ${count(c.limitSubmissions)}`;
-    $("ops-archive-summary").textContent = `已归档 ${count(c.archived)} 条 · 归档体积 ${bytes(c.archiveBytes)}`;
+    $("ops-capacity").textContent = `${c.warning ? "容量预警" : "空间充足"} · 已用 ${bytes(c.stateBytes)} / ${bytes(c.limitBytes)} · 记录 ${count(c.submissions)} / ${count(c.limitSubmissions)}`;
+    $("ops-archive-summary").textContent = `已归档 ${count(c.archived)} 条历史（${bytes(c.archiveBytes)}）`;
 
     const bytePct = c.limitBytes > 0 ? Math.min(100, Math.round((count(c.stateBytes) / c.limitBytes) * 100)) : 0;
     const recPct = c.limitSubmissions > 0 ? Math.min(100, Math.round((count(c.submissions) / c.limitSubmissions) * 100)) : 0;
@@ -752,9 +824,9 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     const result = v => label({ approved: "已批准", allowed: "已批准", uncertain: "结果待核对", pending: "待处理", denied: "已拒绝", rejected: "已拒绝", expired: "已过期", timed_out: "已超时", cancelled: "已取消", canceled: "已取消", dismissed: "已关闭" }, v, "状态待核对");
     listRows("ops-pending", value.pending, a => [
       short(a.id),
-      `${result(a.status)} · ${decision(a.decision)} · ${a.retryWaiting ? "等待重试" : "未在等待重试"}`,
-      `下次重试：${formatTime(a.nextRetryAt)} · 累计尝试 ${count(a.totalAttempts)}`,
-      `最近原因：${reason(a.lastRetryReason || a.reason)} · 记录时间：${formatTime(a.at)}`
+      `${result(a.status)} · ${decision(a.decision)} · ${a.retryWaiting ? "等待重试" : "未等待重试"}`,
+      `下次重试：${humanTime(a.nextRetryAt)} · 累计尝试 ${count(a.totalAttempts)}`,
+      `原因：${reason(a.lastRetryReason || a.reason)} · ${humanTime(a.at)}`
     ]);
     renderHistoryList(value.history);
 
@@ -772,10 +844,13 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     clearPassword(true); passwordFlight = null; passwordAvailable = false;
     epoch++; authEpoch++; actions.clear(); pauseFlight = null;
     globalPauseFlight = null; accountPauses.clear();
-    historyFilter = "all"; historyQuery = "";
+    historyFilter = "all"; historyQuery = ""; rebindExpanded = false;
     if ($("history-search")) $("history-search").value = "";
     for (const k of ["all", "approved", "pending", "mismatch"]) setClass($(`filter-${k}`), "is-active", k === "all");
     if ($("create-account-drawer")) $("create-account-drawer").hidden = true;
+    if ($("mobile-account-bar")) $("mobile-account-bar").hidden = true;
+    if ($("mobile-global-pause")) $("mobile-global-pause").hidden = true;
+    $("mobile-account-pills")?.replaceChildren();
     if (multi) {
       clearAccountDetail(); accounts = null; selectedAccount = ""; accountSignature = "";
       $("account-select").replaceChildren(); $("account-list").replaceChildren();
@@ -810,7 +885,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       if (ticket !== epoch) return;
       if (!r.ok || !(multi ? renderAccounts(value) : renderOps(value))) throw new Error();
     } catch {
-      if (ticket === epoch && state) $(multi ? "accounts-health" : "ops-health").textContent = "运维快照读取失败；下方可能是旧缓存。不会自动重复任何操作。";
+      if (ticket === epoch && state) $(multi ? "accounts-health" : "ops-health").textContent = "快照读取失败，下方为上次缓存；不会自动重试操作。";
     } finally { if (opsFlight === flight) opsFlight = null; schedule(); }
   }
 
@@ -846,7 +921,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     const flight = {}; actions.add(flight);
     if (pausing) { if (root) globalPauseFlight = flight; else accountPauses.set(id, flight); }
     const ticket = ++epoch; busy = true; controls(); schedule();
-    message("正在处理；已提交的请求不会因切换展示或暂停而取消。", "warn");
+    message("正在处理…", "warn");
     let payload = JSON.stringify(input); input = null;
     if (route.endsWith("/session")) clearSecrets();
     try {
@@ -859,20 +934,22 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       if (auth !== authEpoch || ticket !== epoch || id !== selectedAccount) return false;
       if (!r.ok) { message(operationError(result.error), "danger"); return false; }
       epoch++;
+      if (route.endsWith("/finish")) rebindExpanded = false;
       if (!result.ok || !renderAccounts(root ? result.ops : result.accounts)) {
         message("操作响应无法确认，请刷新核对；不会自动重试。", "danger"); return false;
       }
       if (success) success(result);
       const createdId = route === "/api/accounts" && validAccountID(result.accountId) ? result.accountId : null;
       message(
-        route.endsWith("/session") ? "Cookie 已保存，输入已清空。仅保存，不联网。" :
-        route.endsWith("/select-vm") ? "VM 已选择，正在等待只读验证。" :
-        route.endsWith("/finish") ? "接入完成！当前安全保持观察模式且已暂停。" :
-        createdId ? "新账号已创建（默认观察且暂停）。" :
-        root ? "全局控制已生效。解除全局暂停不会自动恢复任何子账号。" :
-        "操作已生效，快照已更新。",
+        route.endsWith("/session") ? "Cookie 已保存，输入已清空。" :
+        route.endsWith("/select-vm") ? "已选择目标 VM。" :
+        route.endsWith("/finish") ? "接入完成，当前安全保持观察模式且已暂停。" :
+        createdId ? "新账号已创建（观察 + 已暂停）。" :
+        root ? "全局控制已生效。解除全局暂停不会恢复子账号。" :
+        "操作已生效。",
         "ok",
-        createdId ? { label: "立即切换到新账号并接入 →", onClick: () => selectAccount(createdId, "onboarding") } : null
+        createdId ? { label: "切换到新账号 →", onClick: () => selectAccount(createdId, "onboarding") } :
+        route.endsWith("/finish") ? { label: "前往运行概览 →", onClick: () => setTab("overview", true) } : null
       );
       return true;
     } catch {
@@ -887,7 +964,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     if (name === "resume") {
       const text = "确认仅解除全局暂停？这不会恢复任何账号。各账号仍保持暂停，需逐个明确恢复。";
       if (realBrowserModal) {
-        if (!(await openConfirmModal(text, { title: "解除全局暂停门闩", accept: "解除全局暂停" }))) return;
+        if (!(await openConfirmModal(text, { title: "解除全局暂停", accept: "解除门闩" }))) return;
       } else if (!environment.confirm?.(text)) return;
     }
     return multiAction("/api/ops/control", { action: name }, null, true);
@@ -907,8 +984,8 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
           : "确认停用此账号？停止后续工作，保留历史。";
       if (realBrowserModal) {
         if (!(await openConfirmModal(text, {
-          title: name === "remove" ? "软移除账号" : name === "restore" ? "恢复已移除账号" : "停用此账号",
-          accept: name === "remove" ? "确认移除（保留历史）" : name === "restore" ? "确认恢复" : "确认停用",
+          title: name === "remove" ? "移除账号" : name === "restore" ? "恢复账号" : "停用账号",
+          accept: name === "remove" ? "移除" : name === "restore" ? "恢复" : "停用",
           danger: name === "remove"
         }))) return;
       } else if (!environment.confirm?.(text)) return;
@@ -947,7 +1024,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     if (pausing ? !allowed("pause") : busy) return false;
     const flight = {}, auth = authEpoch;
     actions.add(flight); if (pausing) pauseFlight = flight;
-    busy = true; const ticket = ++epoch; stopTimer(); controls(); message("正在处理，请稍候…", "warn");
+    busy = true; const ticket = ++epoch; stopTimer(); controls(); message("正在处理…", "warn");
     try {
       const r = await fetcher(route, {
         method: "POST", headers: { "Content-Type": "application/json", ...(state?.csrfToken ? { "X-CSRF-Token": state.csrfToken } : {}) },
@@ -956,23 +1033,24 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       input = null;
       if (auth !== authEpoch || (multi && ticket !== epoch)) return false;
       if (r.status === 401) { loggedOut(); message(operationError("UNAUTHORIZED"), "warn"); return false; }
-      if (route === "/api/logout" && r.ok) { loggedOut(); message("已退出，管理会话已失效。", "info"); return true; }
+      if (route === "/api/logout" && r.ok) { loggedOut(); message("已退出登录。", "info"); return true; }
       if (ticket !== epoch) return false;
       const result = await r.json(); if (ticket !== epoch) return false;
       if (!r.ok) { message(operationError(result.error), "danger"); return false; }
       if (route === "/api/ops/control") {
         if (!result.ok || !renderOps(result.ops)) { message("操作响应无法确认，请刷新核对；不会自动重试。", "danger"); return false; }
         if (success) success();
-        message("操作已接受，已读取返回的运维快照。模式、策略和维护操作不会自动恢复运行。", "ok");
+        message("操作已生效。模式、策略和维护操作不会自动恢复运行。", "ok");
       } else if (route === "/api/login") {
         $("password").value = ""; busy = false; await refresh();
-        if (ticket === epoch && state) message("已登录私有管理页。", "ok");
+        if (ticket === epoch && state) message("欢迎回来。", "ok");
       } else if (route === "/api/logout") {
-        loggedOut(); message("已退出，管理会话已失效。", "info");
+        loggedOut(); message("已退出登录。", "info");
       } else {
+        if (route === "/api/finish") rebindExpanded = false;
         if (success) success(); render(result);
         message(
-          route === "/api/session" ? "Cookie 已暂存，输入已清空。尚未联网，也未切换工作会话。" :
+          route === "/api/session" ? "Cookie 已暂存，输入已清空。" :
           route === "/api/finish" ? "接入完成；保持 observe + 已暂停。" :
           route === "/api/select-vm" ? "VM 已选择。请再次点击「检查连接」。" :
           result.connection === "connected" ? "只读检查通过。" : "检查未通过。没有登录、唤醒或审批动作。",
@@ -989,6 +1067,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     }
   }
 
+  // Step 1: 1-click Save Cookie + Discover VMs
   async function saveAndCheck() {
     if ($("save")?.disabled) return;
     const raw = uploaded || $("cookie").value;
@@ -999,24 +1078,66 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     if (!$("check")?.disabled && state?.credentialConfigured) {
       const checked = await action("/api/check", {});
       if (checked && state?.candidates?.length) {
-        message(`Cookie 已保存并发现 ${state.candidates.length} 台候选 VM，请在步骤 02 点击「选定并验证此 VM」。`, "ok");
+        message(`发现 ${state.candidates.length} 台候选 VM，点击目标 VM「选定并完成接入」即可完成。`, "ok");
       }
     }
   }
 
-  async function selectAndVerifyVM(vmId) {
+  // Step 2: 1-click Select VM + Verify + Finish Onboarding (2-Step Setup Assistant)
+  async function selectVerifyAndFinish(vmId) {
     if (!vmId || busy || !state) return;
     const startAccount = selectedAccount, startAuth = authEpoch;
     $("vm").value = vmId;
     controls();
-    if ($("select")?.disabled) return;
-    const selected = await action("/api/select-vm", { vmId, revision: state.revision });
-    if (!selected || startAuth !== authEpoch || (multi && selectedAccount !== startAccount)) return;
-    if (!$("check")?.disabled && state?.selectedVM?.id === vmId && !state?.vmChecked) {
+    if (state.selectedVM?.id !== vmId) {
+      if ($("select")?.disabled) return;
+      const selected = await action("/api/select-vm", { vmId, revision: state.revision });
+      if (!selected || startAuth !== authEpoch || (multi && selectedAccount !== startAccount)) return;
+    }
+    if (!state?.vmChecked) {
+      if ($("check")?.disabled) return;
       const verified = await action("/api/check", {});
-      if (verified && state?.vmChecked) {
-        message("目标 VM 选定并通过只读验证！请点击步骤 03「完成接入」。", "ok");
-      }
+      if (!verified || !state?.vmChecked || startAuth !== authEpoch || (multi && selectedAccount !== startAccount)) return;
+    }
+    if (!$("finish")?.disabled && state?.selectedVM?.id === vmId && state?.vmChecked && !state?.finished) {
+      await action("/api/finish", {});
+    }
+  }
+
+  // Smart 1-click Pause + Switch Mode when currently running
+  async function pauseAndSwitchMode() {
+    if (!ops?.status || ops.status.paused || busy || !allowed("pause")) return;
+    const targetMode = state?.mode === "approve" ? "observe" : "approve";
+    if (targetMode === "approve") {
+      const text = "将先暂停当前轮询并切换为批准模式（完成后保持暂停供你核对策略）。是否继续？";
+      if (realBrowserModal) {
+        if (!(await openConfirmModal(text, { title: "暂停并切为批准模式", accept: "继续" }))) return;
+      } else if (!environment.confirm?.(text)) return;
+    }
+    const startAccount = selectedAccount, startAuth = authEpoch;
+    const pausedOk = await action("/api/ops/control", { action: "pause" });
+    if (!pausedOk || startAuth !== authEpoch || (multi && selectedAccount !== startAccount)) return;
+    if (allowed(targetMode)) {
+      await action("/api/ops/control", { action: targetMode });
+    }
+  }
+
+  // Smart 1-click Pause + Apply Policy when currently running
+  async function pauseAndApplyPolicy() {
+    const chosen = $("ops-policy")?.value;
+    if (!ops?.status || ops.status.paused || busy || !allowed("pause") || !["policy_once", "policy_retry"].includes(chosen)) return;
+    const confirmText = `将先暂停工作进程，随后${OP_CONFIRM[chosen]}`;
+    if (realBrowserModal) {
+      if (!(await openConfirmModal(confirmText, OP_CONFIRM_META[chosen]))) return;
+    } else if (!environment.confirm?.(confirmText)) return;
+    const startAccount = selectedAccount, startAuth = authEpoch;
+    const pausedOk = await action("/api/ops/control", { action: "pause" });
+    if (!pausedOk || startAuth !== authEpoch || (multi && selectedAccount !== startAccount)) return;
+    if (allowed(chosen)) {
+      await action("/api/ops/control", { action: chosen }, () => {
+        policyDirty = false;
+        if (doc.activeElement !== $("ops-policy")) $("ops-policy").value = chosen;
+      });
     }
   }
 
@@ -1047,7 +1168,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       const text = await file.text(); if (ticket !== epoch) return;
       uploaded = importCookieJSON(text);
       if ($("cookie")) $("cookie").value = "";
-      if ($("file-presence")) $("file-presence").textContent = "已读取 Muse 会话（不显示内容），点击下方「保存并检查候选 VM」";
+      if ($("file-presence")) $("file-presence").textContent = "已就绪（内容已隐藏）· 点击下方「继续」";
     } catch {
       if (ticket === epoch) { uploaded = ""; if ($("upload")) $("upload").value = ""; message(operationError("COOKIES_INVALID"), "danger"); }
     } finally { releaseAction(flight); }
@@ -1059,7 +1180,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     themeMode = order[(order.indexOf(themeMode) + 1) % order.length];
     if (themeMode === "auto") removeAttr(doc.documentElement, "data-theme");
     else setAttr(doc.documentElement, "data-theme", themeMode);
-    const names = { auto: "主题：自动", dark: "主题：深色", light: "主题：浅色" };
+    const names = { auto: "外观：自动", dark: "外观：深色", light: "外观：浅色" };
     $("theme-toggle").textContent = names[themeMode];
   });
 
@@ -1069,7 +1190,13 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   }
   $("jump-to-onboarding")?.addEventListener("click", () => setTab("onboarding", true));
   $("jump-to-overview")?.addEventListener("click", () => setTab("overview", true));
+  $("toggle-rebind-wizard")?.addEventListener("click", () => {
+    rebindExpanded = !rebindExpanded;
+    if (state) updateWizardProgress(state);
+  });
   $("policy-quick-pause")?.addEventListener("click", () => control("pause"));
+  $("smart-mode-switch")?.addEventListener("click", pauseAndSwitchMode);
+  $("smart-policy-apply")?.addEventListener("click", pauseAndApplyPolicy);
 
   // Create account drawer & keyboard shortcuts
   $("toggle-create-account")?.addEventListener("click", () => {
@@ -1098,7 +1225,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     if (ops?.history) renderHistoryList(ops.history);
   });
 
-  // Custom modal & toast events
+  // Custom modal & capsule toast events
   $("toast-close")?.addEventListener("click", () => { if ($("message-bar")) $("message-bar").hidden = true; });
   $("confirm-cancel")?.addEventListener("click", () => closeConfirm(false));
   $("confirm-accept")?.addEventListener("click", () => closeConfirm(true));
@@ -1122,6 +1249,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   // Multi-account & core controls
   $("account-select")?.addEventListener("change", () => selectAccount($("account-select").value));
   $("global-pause")?.addEventListener("click", () => globalControl("pause"));
+  $("mobile-global-pause")?.addEventListener("click", () => globalControl("pause"));
   $("global-resume")?.addEventListener("click", () => globalControl("resume"));
   for (const name of ["create", "rename", "enable", "disable", "remove", "restore"])
     $(`account-${name}`)?.addEventListener("click", () => manageAccount(name));
@@ -1160,10 +1288,14 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
 
   doc.addEventListener?.("visibilitychange", () => { if (doc.hidden) stopTimer(); else if (state) pollOps(); });
   controls();
-  return { render, renderOps, refresh, pollOps, action, control, clearSecrets, loggedOut, saveAndCheck, selectAndVerifyVM, setTab, state: () => state };
+  return {
+    render, renderOps, refresh, pollOps, action, control, clearSecrets, loggedOut,
+    saveAndCheck, selectVerifyAndFinish, pauseAndSwitchMode, pauseAndApplyPolicy, setTab,
+    state: () => state,
+  };
 }
 
-if (typeof module !== "undefined") module.exports = { createApp, importCookieJSON, formatTime, operationError };
+if (typeof module !== "undefined") module.exports = { createApp, importCookieJSON, formatTime, humanTime, operationError };
 if (typeof document !== "undefined") {
   const app = createApp(document, fetch.bind(globalThis)); app.refresh();
   addEventListener("pagehide", () => app.loggedOut());
