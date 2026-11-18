@@ -12,6 +12,7 @@ const { Session } = require("./session.cjs");
 const { Onboarding, Exclusive } = require("./onboarding.cjs");
 const { parseConfig } = require("./config.cjs");
 const { createAdmin } = require("./admin.cjs");
+const { NotificationPrefs } = require("./alert-log.cjs");
 const REGISTRY_FILE = "registry.json",
   LIMIT = 32;
 const LEGACY_FILES = Object.freeze([
@@ -393,6 +394,7 @@ async function startMultiService(options) {
     storageBlocked = false,
     adminServer,
     heartbeatTimer,
+    notifPrefs,
     owned;
   function latchAll() {
     for (const child of children.values()) {
@@ -470,6 +472,7 @@ async function startMultiService(options) {
       version: "0.7.0",
       multiAccount: true,
       globalPaused: registry.globalPaused,
+      notificationsPushEnabled: notifPrefs ? notifPrefs.globalEnabled() : true,
       storageBlocked,
       accounts: registry.accounts.map((a) => ({
         id: a.id,
@@ -503,6 +506,12 @@ async function startMultiService(options) {
     }
     if (action === "resume") {
       commit({ ...registry, globalPaused: false });
+      return snapshot();
+    }
+    if (action === "notifications_on" || action === "notifications_off") {
+      writable();
+      notifPrefs.setGlobal(action === "notifications_on");
+      for (const c of children.values()) c.refreshPushState?.();
       return snapshot();
     }
     throw fault("ACCOUNT_REQUIRED");
@@ -592,6 +601,9 @@ async function startMultiService(options) {
           "check",
           "archive",
           "test-notification",
+          "notifications_on",
+          "notifications_off",
+          "clear-alert-history",
           "status",
           "ops",
           "pending",
@@ -634,6 +646,7 @@ async function startMultiService(options) {
         dataDir: dir,
         secretsDir: path.join(secretsDir, "accounts", a.id),
         notificationSecretsDir: options.notificationSecretsDir ?? secretsDir,
+        notificationPrefs: notifPrefs,
         accountId: a.id,
         config: namespaceConfig(dir, config, a.id),
         admin: null,
@@ -753,6 +766,7 @@ async function startMultiService(options) {
   owned = fs.lstatSync(socket);
   try {
     registry = initializeRoot(dataDir, config);
+    notifPrefs = new NotificationPrefs(dataDir);
     // Once the manifest exists, the migration journal must never resurrect older metadata.
     if (exists(path.join(dataDir, ".multi-migration.json"))) {
       fs.unlinkSync(path.join(dataDir, ".multi-migration.json"));

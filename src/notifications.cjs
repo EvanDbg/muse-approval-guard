@@ -99,7 +99,7 @@ class Notifications {
   #file; #config = null; #clock; #fetch; #state = empty(); #configError = null;
   #storageError = null; #clockError = null; #corrupt = false; #closed = false;
   #flight = null; #controller = null; #sending = null;
-  #accountId = null;
+  #accountId = null; #pushEnabled = true;
   constructor({ dataDir, secretsDir, clock = Date.now, fetchImpl = globalThis.fetch, accountId } = {}) {
     if (accountId !== undefined) {
       if (typeof accountId !== 'string' || !/^(?:default|[a-f0-9]{32})$/.test(accountId) || accountId.includes('\n')) throw fault('CONFIG_INVALID');
@@ -160,10 +160,27 @@ class Notifications {
       duration: Math.max(0, now - since), attempts: 0, nextAt: now, intentAt: null });
     return true;
   }
+  setPushEnabled(enabled) {
+    this.#pushEnabled = Boolean(enabled);
+    if (!this.#pushEnabled && !this.#corrupt && this.#file) {
+      const s = structuredClone(this.#state);
+      const filtered = s.outbox.filter(e => e.id === this.#sending || e.kind === "TEST");
+      if (filtered.length !== s.outbox.length) {
+        s.outbox = filtered;
+        this.#commit(s);
+      }
+    }
+  }
+  get pushEnabled() {
+    return this.#pushEnabled;
+  }
   observe(snapshot) {
     if (!this.#config || this.#closed || this.#corrupt) return this.status();
     const now = this.#now(); if (now === null) return this.status();
     const p = project(snapshot), s = structuredClone(this.#state);
+    if (!this.#pushEnabled) {
+      s.outbox = s.outbox.filter(e => e.id === this.#sending || e.kind === "TEST");
+    }
     const old = t => t !== null && t <= now && now - t > GRACE;
     const auth = AUTH.has(p.reason) || p.loginTerminal === "LOGIN_TERMINAL";
     const rate = RATE.has(p.reason) || p.loginTerminal === "RATE_LIMITED";
@@ -194,7 +211,7 @@ class Notifications {
           incident = s.active[code] = { since: now, lastSentAt: null, lastQueuedAt: null };
         }
         const last = s.cooldowns[code];
-        if ((last === undefined || now - last >= (LEVELS[code] === 1 ? ORDINARY_COOLDOWN : HOUR)) &&
+        if (this.#pushEnabled && (last === undefined || now - last >= (LEVELS[code] === 1 ? ORDINARY_COOLDOWN : HOUR)) &&
           !s.outbox.some(e => e.code === code && e.kind !== "RECOVERY")) {
           const amount = code === "UNCERTAIN_OLD" ? p.uncertain : code === "CAPACITY_WARNING" ? p.submissionCount : 0;
           if (this.#enqueue(s, code, incident.lastSentAt === null ? "ALERT" : "REMINDER", incident.since, now, amount)) {
@@ -205,7 +222,7 @@ class Notifications {
         const attempted = s.outbox.some(e => e.code === code && e.since === incident.since && e.attempts > 0 && e.kind !== "RECOVERY");
         s.outbox = s.outbox.filter(e => e.code !== code || e.kind === "RECOVERY" || e.id === this.#sending);
         // Ordinary clears (including pause) are silent, not evidence of a healthy connection.
-        if (LEVELS[code] !== 1 && (incident.lastSentAt !== null || attempted) && !s.outbox.some(e => e.code === code && e.kind === "RECOVERY"))
+        if (this.#pushEnabled && LEVELS[code] !== 1 && (incident.lastSentAt !== null || attempted) && !s.outbox.some(e => e.code === code && e.kind === "RECOVERY"))
           this.#enqueue(s, code, "RECOVERY", incident.since, now);
         delete s.active[code];
       }
@@ -248,7 +265,7 @@ class Notifications {
     const s = structuredClone(this.#state);
     // Retire v1 ordinary recoveries, including retry intents, before selecting a send.
     // The existing commit below must persist this removal before any request leaves.
-    s.outbox = s.outbox.filter(e => e.kind !== "RECOVERY" || LEVELS[e.code] !== 1);
+    s.outbox = s.outbox.filter(e => (e.kind !== "RECOVERY" || LEVELS[e.code] !== 1) && (this.#pushEnabled || e.kind === "TEST"));
     // A crash after the final intent must not grant unbounded additional attempts.
     if (s.outbox.some(e => e.attempts >= MAX_ATTEMPTS)) s.lastError = "DELIVERY_FAILED";
     s.outbox = s.outbox.filter(e => e.attempts < MAX_ATTEMPTS);

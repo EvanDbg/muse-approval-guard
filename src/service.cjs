@@ -16,6 +16,7 @@ const { Session, storageError } = require("./session.cjs");
 const { Controls, snapshot } = require("./operations.cjs");
 const { Archive } = require("./archive.cjs");
 const { Notifications } = require("./notifications.cjs");
+const { NotificationPrefs, AlertHistory } = require("./alert-log.cjs");
 async function probe(socket) {
   return new Promise((resolve, reject) => {
     const c = net.createConnection(socket);
@@ -89,6 +90,7 @@ async function startService({
   sessionOptions = {},
   notificationOptions = {},
   notificationSecretsDir = secretsDir,
+  notificationPrefs = null,
   accountId,
   startPaused = false,
   activationGuard,
@@ -97,7 +99,7 @@ async function startService({
   if (admin && config.autoLogin) throw fault("ADMIN_AUTOLOGIN_FORBIDDEN");
   config = structuredClone(config);
   const gate = new Exclusive();
-  let onboarding, adminServer, session, controls, archive, notifications, opsTimer;
+  let onboarding, adminServer, session, controls, archive, notifications, alertHistory, notifPrefs, opsTimer;
   let archiveMetrics = {count:0,bytes:0,approvedScopeMismatch:0,healthy:true}, archiveRows = [];
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const socket = path.join(dataDir, "control.sock");
@@ -145,17 +147,33 @@ async function startService({
       engine.reason = "STATE_WRITE_FAILED";
     }
   }
-  const ops = () => snapshot({config, store, engine, gate, session, archiveMetrics, archiveRows, notifications});
+  const pushMeta = () => ({
+    global: notifPrefs ? notifPrefs.globalEnabled() : true,
+    account: notifPrefs ? notifPrefs.accountEnabled(accountId || "default") : true,
+    effective: notifPrefs ? notifPrefs.effective(accountId || "default") : true,
+  });
+  const refreshPushState = () => {
+    if (notifications && notifPrefs) {
+      notifications.setPushEnabled(notifPrefs.effective(accountId || "default"));
+    }
+  };
+  const ops = () => snapshot({
+    config, store, engine, gate, session, archiveMetrics, archiveRows, notifications,
+    alertHistory: alertHistory ? alertHistory.list() : [],
+    pushMeta: pushMeta(),
+  });
   function refreshArchive() { archiveMetrics = archive.metrics(); archiveRows = archive.recent(100); }
   function monitor() {
     if (!engine || !notifications || !session) return;
+    refreshPushState();
     const o = ops(), values = Object.values(store.state.submissions).filter(s => s.status === "uncertain");
     const ages = values.map(uncertainSince).filter(at => at !== null);
-    notifications.observe({now:clock(), paused:o.status.paused, upstream:o.status.upstream, reason:o.status.reason, loginTerminal:o.status.login.terminal,
+    const observed = notifications.observe({now:clock(), paused:o.status.paused, upstream:o.status.upstream, reason:o.status.reason, loginTerminal:o.status.login.terminal,
       lastPoll:o.status.lastPoll, uncertain:o.status.uncertain, oldestUncertainAt:ages.length ? Math.min(...ages) : null,
       retryWaiting:o.status.retryWaiting, readbackDegraded:o.status.readbackDegraded, stateBytes:o.capacity.stateBytes, submissionCount:o.capacity.submissions,
       archivedCount:o.capacity.archived, capacityWarning:o.capacity.warning, sessionTouchEnabled:o.session.enabled, lastTouchError:o.session.lastTouchError,
       lastTouch:o.session.lastTouch, nextTouchAt:o.session.nextTouchAt, storageFailed});
+    alertHistory?.sync(observed.active);
     // Outbox transport never occupies the approval/admin gate.
     Promise.resolve(notifications.flush()).catch(() => {});
   }
@@ -208,6 +226,19 @@ async function startService({
       return status();
     }
     if (cmd === "test-notification") { await notifications.test(); return status(); }
+    if (cmd === "notifications_on" || cmd === "notifications_off") {
+      if (storageFailed) throw fault("STATE_WRITE_FAILED");
+      const enabled = cmd === "notifications_on";
+      if (accountId !== undefined) notifPrefs.setAccount(accountId, enabled);
+      else notifPrefs.setGlobal(enabled);
+      refreshPushState();
+      return status();
+    }
+    if (cmd === "clear-alert-history") {
+      if (storageFailed) throw fault("STATE_WRITE_FAILED");
+      alertHistory?.clearResolved();
+      return status();
+    }
     if (storageFailed || engine.stopping || session.failed) throw fault("STATE_WRITE_FAILED");
     if (cmd === "resume") {
       if (store.state.login.terminal || store.state.login.otpIntent) throw fault("LOGIN_TERMINAL");
@@ -260,7 +291,7 @@ async function startService({
   }
   async function dispatch(cmd) {
     try {
-      return await (["status", "pending", "history", "ops", "pause", "test-notification"].includes(cmd)
+      return await (["status", "pending", "history", "ops", "pause", "test-notification", "notifications_on", "notifications_off", "clear-alert-history"].includes(cmd)
         ? command(cmd) : gate.run(() => command(cmd)));
     } catch (e) {
       if (storageError(e)) { storageFault(); throw fault("STATE_WRITE_FAILED"); }
@@ -349,7 +380,11 @@ async function startService({
       archive?.close(); archive = null;
       storageFault();
     }
+    notifPrefs = notificationPrefs || new NotificationPrefs(dataDir);
+    alertHistory = new AlertHistory(dataDir, { clock });
     notifications = new Notifications({...notificationOptions, dataDir, secretsDir:notificationSecretsDir, clock, accountId});
+    refreshPushState();
+    alertHistory.sync(notifications.status().active);
     const activate = (active) => {
       if (engine) for (const vm of config.vms) engine.reset(vm);
       config.vms = active ? [active.vm] : config.vms;
@@ -450,6 +485,7 @@ async function startService({
     control: dispatch,
     onboarding,
     latchPause,
+    refreshPushState,
     admin: adminServer,
     async stop() {
       if (stopped) return;

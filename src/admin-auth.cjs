@@ -1,9 +1,14 @@
 "use strict";
+const fs = require("node:fs");
+const path = require("node:path");
 const crypto = require("node:crypto");
 const { promisify } = require("node:util");
-const { fault } = require("./state.cjs");
+const { atomicJSON, fault } = require("./state.cjs");
 const scrypt = promisify(crypto.scrypt);
 const params = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+const YEAR_MS = 365 * 24 * 60 * 60 * 1000;
+const SLIDE_PERSIST_INTERVAL_MS = 60 * 60 * 1000;
+
 function validateHash(a) {
   if (
     !a ||
@@ -24,6 +29,14 @@ function validateHash(a) {
     throw fault("ADMIN_AUTH_INVALID");
   return a;
 }
+
+function fingerprint(material) {
+  return crypto
+    .createHash("sha256")
+    .update(`${material.salt}:${material.hash}`)
+    .digest("hex");
+}
+
 async function hashPassword(password) {
   if (
     typeof password !== "string" ||
@@ -43,11 +56,91 @@ async function hashPassword(password) {
     hash: hash.toString("hex"),
   };
 }
+
+class AdminSessionStore {
+  constructor(file) {
+    this.file = typeof file === "string" && file ? path.resolve(file) : null;
+    this.doc = { version: 1, credentialFingerprint: "", authorities: {} };
+    if (this.file && fs.existsSync(this.file)) {
+      try {
+        const st = fs.lstatSync(this.file);
+        if (st.isFile() && !st.isSymbolicLink() && st.size <= 262144) {
+          const parsed = JSON.parse(fs.readFileSync(this.file, "utf8"));
+          if (
+            parsed &&
+            parsed.version === 1 &&
+            typeof parsed.credentialFingerprint === "string" &&
+            parsed.authorities &&
+            typeof parsed.authorities === "object" &&
+            !Array.isArray(parsed.authorities)
+          ) {
+            this.doc = parsed;
+          }
+        }
+      } catch {
+        this.doc = { version: 1, credentialFingerprint: "", authorities: {} };
+      }
+    }
+  }
+  load(authorityKey, materialFingerprint, now, maxSessions) {
+    if (!this.file || !authorityKey || this.doc.credentialFingerprint !== materialFingerprint)
+      return [];
+    const list = this.doc.authorities[authorityKey];
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter(
+        (x) =>
+          x &&
+          typeof x.id === "string" &&
+          /^[a-f0-9]{64}$/.test(x.id) &&
+          typeof x.csrf === "string" &&
+          /^[a-f0-9]{64}$/.test(x.csrf) &&
+          typeof x.expires === "number" &&
+          Number.isFinite(x.expires) &&
+          x.expires > now,
+      )
+      .slice(-maxSessions);
+  }
+  save(authorityKey, materialFingerprint, sessionsMap) {
+    if (!this.file || !authorityKey) return;
+    if (this.doc.credentialFingerprint !== materialFingerprint) {
+      this.doc = { version: 1, credentialFingerprint: materialFingerprint, authorities: {} };
+    }
+    this.doc.authorities[authorityKey] = [...sessionsMap.entries()].map(([id, s]) => ({
+      id,
+      csrf: s.csrf,
+      expires: s.expires,
+      renewedAt: s.renewedAt || 0,
+    }));
+    try {
+      fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
+      atomicJSON(this.file, this.doc);
+    } catch {
+      // Session persistence failure degrades gracefully to in-memory without blocking admin ops.
+    }
+  }
+  clearAll(materialFingerprint = "") {
+    if (!this.file) return;
+    this.doc = { version: 1, credentialFingerprint: materialFingerprint, authorities: {} };
+    try {
+      fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
+      atomicJSON(this.file, this.doc);
+    } catch {}
+  }
+}
+
 class AdminAuth {
   constructor(
     material,
-    { clock = Date.now, sessionTtlMs = 1800000, maxSessions = 128,
-      maxFailures = 256, limiter = { inflight: 0 } } = {},
+    {
+      clock = Date.now,
+      sessionTtlMs = YEAR_MS,
+      maxSessions = 128,
+      maxFailures = 256,
+      limiter = { inflight: 0 },
+      sessionStore = null,
+      authorityKey = "",
+    } = {},
   ) {
     this.material = validateHash(material);
     this.clock = clock;
@@ -55,24 +148,58 @@ class AdminAuth {
     this.maxSessions = maxSessions;
     this.maxFailures = maxFailures;
     this.limiter = limiter;
+    this.sessionStore = sessionStore;
+    this.authorityKey = authorityKey;
     this.sessions = new Map();
     this.failures = new Map();
     this.globalFailures = [];
     this.inflight = 0;
     this.epoch = 0;
     this.blocked = false;
+    if (this.sessionStore && this.authorityKey) {
+      const loaded = this.sessionStore.load(
+        this.authorityKey,
+        fingerprint(this.material),
+        this.clock(),
+        this.maxSessions,
+      );
+      for (const entry of loaded) {
+        this.sessions.set(entry.id, {
+          csrf: entry.csrf,
+          expires: entry.expires,
+          renewedAt: entry.renewedAt || this.clock(),
+          cookieNeedsRefresh: false,
+        });
+      }
+    }
+  }
+  #persist() {
+    if (this.sessionStore && this.authorityKey && !this.blocked) {
+      this.sessionStore.save(this.authorityKey, fingerprint(this.material), this.sessions);
+    }
   }
   invalidate(material) {
     this.epoch++;
     this.sessions.clear();
-    if (material) this.material = validateHash(material);
-    else this.blocked = true;
+    if (material) {
+      this.material = validateHash(material);
+      this.sessionStore?.clearAll(fingerprint(this.material));
+    } else {
+      this.blocked = true;
+      this.sessionStore?.clearAll("");
+    }
     // Failure budgets deliberately survive rotations and write failures.
   }
   prune() {
     const now = this.clock();
-    for (const [key, s] of this.sessions)
-      if (now >= s.expires) this.sessions.delete(key);
+    let removed = false;
+    for (const [key, s] of this.sessions) {
+      if (now >= s.expires) {
+        this.sessions.delete(key);
+        removed = true;
+      }
+    }
+    if (removed) this.#persist();
     for (const [key, s] of this.failures)
       if (now - s.at >= 60000) this.failures.delete(key);
     this.globalFailures = this.globalFailures.filter((at) => now - at < 60000);
@@ -132,17 +259,36 @@ class AdminAuth {
     this.prune();
     while (this.sessions.size >= this.maxSessions)
       this.sessions.delete(this.sessions.keys().next().value);
+    const now = this.clock();
     const id = crypto.randomBytes(32).toString("hex"),
       csrf = crypto.randomBytes(32).toString("hex");
-    this.sessions.set(id, { csrf, expires: this.clock() + this.ttl });
+    this.sessions.set(id, {
+      csrf,
+      expires: now + this.ttl,
+      renewedAt: now,
+      cookieNeedsRefresh: false,
+    });
+    this.#persist();
     return { id, csrf };
   }
   get(id) {
     this.prune();
-    return this.blocked ? undefined : this.sessions.get(id);
+    if (this.blocked) return undefined;
+    const s = this.sessions.get(id);
+    if (!s) return undefined;
+    // Sliding session expiration: extend TTL on active access
+    const now = this.clock();
+    s.expires = now + this.ttl;
+    if (now - (s.renewedAt || 0) >= SLIDE_PERSIST_INTERVAL_MS) {
+      s.renewedAt = now;
+      s.cookieNeedsRefresh = true;
+      this.#persist();
+    }
+    return s;
   }
   logout(id) {
-    this.sessions.delete(id);
+    if (this.sessions.delete(id)) this.#persist();
   }
 }
-module.exports = { AdminAuth, hashPassword, validateHash };
+
+module.exports = { AdminAuth, AdminSessionStore, hashPassword, validateHash, YEAR_MS };

@@ -164,7 +164,48 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   let activeTab = "overview", userPickedTab = false, themeMode = "auto";
   let historyFilter = "all", historyQuery = "";
   let rebindExpanded = false;
+  let globalPushEnabled = true, accountPushEnabled = true;
   let confirmResolver = null, toastTimer = null;
+
+  function syncPushToggles() {
+    const gOn = Boolean(globalPushEnabled);
+    const aOn = Boolean(accountPushEnabled);
+    const effectiveOn = ops?.notifications && typeof ops.notifications.pushEnabled === "boolean"
+      ? ops.notifications.pushEnabled
+      : (multi ? (gOn && aOn) : gOn);
+
+    for (const id of ["global-push-toggle", "records-global-push-toggle"]) {
+      const el = $(id);
+      if (el) {
+        setClass(el, "is-on", gOn);
+        setAttr(el, "aria-checked", gOn ? "true" : "false");
+      }
+    }
+    const acctToggle = $("account-push-toggle");
+    if (acctToggle) {
+      setClass(acctToggle, "is-on", aOn);
+      setAttr(acctToggle, "aria-checked", aOn ? "true" : "false");
+    }
+    if ($("account-push-row")) $("account-push-row").hidden = !multi;
+
+    const overviewBadge = $("push-mode-badge");
+    if (overviewBadge) {
+      overviewBadge.textContent = effectiveOn ? "自动推送开启" : "仅后台记录（已静音）";
+      setClass(overviewBadge, "badge-ok", effectiveOn);
+      setClass(overviewBadge, "badge-warn", !effectiveOn);
+    }
+    const recordsBadge = $("records-push-badge");
+    if (recordsBadge) {
+      recordsBadge.textContent = effectiveOn ? "Telegram 推送已开启" : "仅后台记录（推送已关闭）";
+      setClass(recordsBadge, "badge-ok", effectiveOn);
+      setClass(recordsBadge, "badge-warn", !effectiveOn);
+    }
+    if ($("push-toggle-caption")) {
+      $("push-toggle-caption").textContent = effectiveOn
+        ? "关闭后异常仅在后台「记录与告警」中留存，不再发消息打扰"
+        : (!gOn ? "全局 Telegram 自动推送已关闭；异常与恢复仅在后台留存供随时查看" : "当前账号独立推送已关闭；异常与恢复仅在后台留存");
+    }
+  }
 
   function closeConfirm(accepted = false) {
     const modal = $("confirm-modal");
@@ -342,6 +383,9 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
         value.accounts.some(a => !validAccountID(a.id) || !a.onboarding || !a.ops?.status) ||
         new Set(value.accounts.map(a => a.id)).size !== value.accounts.length) return false;
     accounts = value;
+    if (typeof value.notificationsPushEnabled === "boolean") {
+      globalPushEnabled = value.notificationsPushEnabled;
+    }
     if (!value.accounts.some(a => a.id === selectedAccount)) {
       clearAccountDetail(); selectedAccount = value.accounts[0]?.id || "";
     }
@@ -446,7 +490,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     if (!text) return "info";
     if (/失败|无效|错误|过期|阻断|未通过|异常|限制|不允许/.test(text)) return "danger";
     if (/正在|请先|暂停中/.test(text)) return "warn";
-    if (/已保存|已选择|接入完成|已登录|已接受|已生效|通过|已修改|已创建/.test(text)) return "ok";
+    if (/已保存|已选择|接入完成|已登录|已接受|已生效|通过|已修改|已创建|已开启|已关闭|已清空/.test(text)) return "ok";
     return "info";
   }
 
@@ -488,7 +532,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   function clearOps() {
     ops = null; policyDirty = false;
     for (const id of OP_FIELDS) if ($(id)) $(id).textContent = "";
-    for (const id of ["ops-pending", "ops-history", "ops-alerts"]) $(id)?.replaceChildren();
+    for (const id of ["ops-pending", "ops-history", "ops-alerts", "ops-alert-history"]) $(id)?.replaceChildren();
     if ($("ops-policy")) $("ops-policy").value = "";
     if ($("ops-health")) $("ops-health").textContent = "尚未读取运维快照";
     if ($("ops-panel")) $("ops-panel").hidden = true;
@@ -509,6 +553,9 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       if (!a.enabled || accounts.storageBlocked || accountStorageBlocked() || (name === "resume" && accounts.globalPaused)) return false;
     }
     if (name === "pause") return !pauseFlight;
+    if (["notifications_on", "notifications_off", "clear-alert-history"].includes(name)) {
+      return !busy && !["STATE_WRITE_FAILED", "STATE_CORRUPT", "STATE_INVALID", "STORAGE_BLOCKED"].includes(s.reason);
+    }
     if (busy || s.busy) return false;
     if (["observe", "approve", "policy_once", "policy_retry", "reset-login-breaker", "archive"].includes(name)) return s.paused === true;
     if (name === "resume") return s.paused === true && !s.login?.terminal && !s.login?.otpUncertain &&
@@ -552,6 +599,18 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     // Allow selecting target policy in dropdown while running so 1-click "暂停并应用" works smoothly
     $("ops-policy").disabled = busy || !state || !ops || Boolean(ops?.status?.busy);
     $("ops-policy-apply").disabled = !allowed($("ops-policy").value);
+
+    const globalPushDisabled = multi
+      ? (!state?.csrfToken || busy || Boolean(accounts?.storageBlocked))
+      : !allowed(globalPushEnabled ? "notifications_off" : "notifications_on");
+    if ($("global-push-toggle")) $("global-push-toggle").disabled = globalPushDisabled;
+    if ($("records-global-push-toggle")) $("records-global-push-toggle").disabled = globalPushDisabled;
+    if ($("account-push-toggle")) $("account-push-toggle").disabled = !allowed(accountPushEnabled ? "notifications_off" : "notifications_on");
+    if ($("clear-alert-history")) {
+      const hasResolved = Array.isArray(ops?.notifications?.history) && ops.notifications.history.some(h => h.status === "resolved");
+      $("clear-alert-history").disabled = !allowed("clear-alert-history") || !hasResolved;
+    }
+    syncPushToggles();
 
     if (multi) {
       const a = currentAccount(), available = !!a && a.enabled && !a.removed && !accounts?.storageBlocked && !accountStorageBlocked();
@@ -840,13 +899,28 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     $("ops-next-touch").textContent = humanTime(session.nextTouchAt);
     $("ops-touch-error").textContent = session.lastTouchError ? `最近保活异常 · ${reason(session.lastTouchError)}` : "保活运行正常";
 
+    if (typeof n.globalPushEnabled === "boolean") globalPushEnabled = n.globalPushEnabled;
+    else if (!multi && typeof n.pushEnabled === "boolean") globalPushEnabled = n.pushEnabled;
+    accountPushEnabled = typeof n.accountPushEnabled === "boolean"
+      ? n.accountPushEnabled
+      : (typeof n.pushEnabled === "boolean" ? n.pushEnabled : true);
+    syncPushToggles();
+
     $("ops-notifications").textContent = `${n.enabled ? "已启用" : "未启用"} · ${n.configured ? "已就绪" : "未配置完整"}`;
-    $("ops-notification-delivery").textContent = `${label({ disabled: "已禁用", idle: "暂无新投递", pending: "等待发送", ok: "投递正常", failed: "最近投递失败" }, n.delivery)} · 待发 ${count(n.pending)}`;
+    $("ops-notification-delivery").textContent = n.pushEnabled === false
+      ? "已静音（仅后台记录） · 待发 0"
+      : `${label({ disabled: "已禁用", idle: "暂无新投递", pending: "等待发送", ok: "投递正常", failed: "最近投递失败" }, n.delivery)} · 待发 ${count(n.pending)}`;
     $("ops-notification-last").textContent = humanTime(n.lastSentAt);
     $("ops-notification-error").textContent = n.lastError ? "最近发送失败，请检查服务端通知配置。" : "通知通道正常";
 
     const activeAlerts = Array.isArray(n.active) ? n.active : [];
     listRows("ops-alerts", activeAlerts, a => [reason(a.code), `开始：${humanTime(a.since)} · 最近通知：${humanTime(a.lastSentAt)}`]);
+
+    const alertHistory = Array.isArray(n.history) ? n.history : [];
+    listRows("ops-alert-history", alertHistory, h => [
+      reason(h.code),
+      `${h.status === "active" ? "告警中" : "已恢复"} · 触发：${humanTime(h.since)}${h.resolvedAt ? ` · 恢复：${humanTime(h.resolvedAt)}` : ""}`
+    ]);
 
     $("ops-capacity").textContent = `${c.warning ? "容量预警" : "空间充足"} · 已用 ${bytes(c.stateBytes)} / ${bytes(c.limitBytes)} · 记录 ${count(c.submissions)} / ${count(c.limitSubmissions)}`;
     $("ops-archive-summary").textContent = `已归档 ${count(c.archived)} 条历史（${bytes(c.archiveBytes)}）`;
@@ -886,6 +960,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     epoch++; authEpoch++; actions.clear(); pauseFlight = null;
     globalPauseFlight = null; accountPauses.clear();
     historyFilter = "all"; historyQuery = ""; rebindExpanded = false;
+    globalPushEnabled = true; accountPushEnabled = true;
     if ($("history-search")) $("history-search").value = "";
     for (const k of ["all", "approved", "pending", "mismatch"]) setClass($(`filter-${k}`), "is-active", k === "all");
     if ($("create-account-drawer")) $("create-account-drawer").hidden = true;
@@ -954,7 +1029,8 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   }
 
   async function multiAction(route, input, success, root = false) {
-    const pausing = input?.action === "pause" && route.endsWith("/control");
+    const actionName = input?.action || "";
+    const pausing = actionName === "pause" && route.endsWith("/control");
     const id = selectedAccount, auth = authEpoch;
     if (!state?.csrfToken || (pausing ? (root ? !!globalPauseFlight : !allowed("pause")) : busy)) return false;
     const accountRoute = route.startsWith("/api/accounts/");
@@ -986,6 +1062,9 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
         route.endsWith("/select-vm") ? "已选择目标 VM。" :
         route.endsWith("/finish") ? "接入完成，当前安全保持观察模式且已暂停。" :
         createdId ? "新账号已创建（观察 + 已暂停）。" :
+        actionName === "notifications_off" ? (root ? "已关闭全局 Telegram 自动推送，告警仅在后台记录。" : "已关闭当前账号 Telegram 自动推送，告警仅在后台记录。") :
+        actionName === "notifications_on" ? (root ? "已开启全局 Telegram 自动推送。" : "已开启当前账号 Telegram 自动推送。") :
+        actionName === "clear-alert-history" ? "已清空已恢复告警记录。" :
         root ? "全局控制已生效。解除全局暂停不会恢复子账号。" :
         "操作已生效。",
         "ok",
@@ -1000,8 +1079,14 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   }
 
   async function globalControl(name) {
-    if (!multi || !state?.csrfToken || !["pause", "resume"].includes(name)) return;
-    if (name === "pause" ? !!globalPauseFlight : busy || !accounts?.globalPaused || accounts?.storageBlocked) return;
+    if (!multi || !state?.csrfToken || !["pause", "resume", "notifications_on", "notifications_off"].includes(name)) return;
+    if (name === "pause") {
+      if (globalPauseFlight) return;
+    } else if (name === "resume") {
+      if (busy || !accounts?.globalPaused || accounts?.storageBlocked) return;
+    } else if (busy || accounts?.storageBlocked) {
+      return;
+    }
     if (name === "resume") {
       const text = "确认仅解除全局暂停？这不会恢复任何账号。各账号仍保持暂停，需逐个明确恢复。";
       if (realBrowserModal) {
@@ -1061,7 +1146,8 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       }
       return multiAction(`/api/accounts/${a.id}/${route.slice(5)}`, input, success);
     }
-    const pausing = route === "/api/ops/control" && input?.action === "pause";
+    const actionName = input?.action || "";
+    const pausing = route === "/api/ops/control" && actionName === "pause";
     if (pausing ? !allowed("pause") : busy) return false;
     const flight = {}, auth = authEpoch;
     actions.add(flight); if (pausing) pauseFlight = flight;
@@ -1081,7 +1167,13 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       if (route === "/api/ops/control") {
         if (!result.ok || !renderOps(result.ops)) { message("操作响应无法确认，请刷新核对；不会自动重试。", "danger"); return false; }
         if (success) success();
-        message("操作已生效。模式、策略和维护操作不会自动恢复运行。", "ok");
+        message(
+          actionName === "notifications_off" ? "已关闭 Telegram 自动推送，告警仅在后台记录。" :
+          actionName === "notifications_on" ? "已开启 Telegram 自动推送。" :
+          actionName === "clear-alert-history" ? "已清空已恢复告警记录。" :
+          "操作已生效。模式、策略和维护操作不会自动恢复运行。",
+          "ok"
+        );
       } else if (route === "/api/login") {
         $("password").value = ""; busy = false; await refresh();
         if (ticket === epoch && state) message("欢迎回来。", "ok");
@@ -1292,6 +1384,19 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   $("global-pause")?.addEventListener("click", () => globalControl("pause"));
   $("mobile-global-pause")?.addEventListener("click", () => globalControl("pause"));
   $("global-resume")?.addEventListener("click", () => globalControl("resume"));
+  const toggleGlobalPush = () => {
+    if (multi) return globalControl(globalPushEnabled ? "notifications_off" : "notifications_on");
+    const effectiveOn = ops?.notifications && typeof ops.notifications.pushEnabled === "boolean"
+      ? ops.notifications.pushEnabled
+      : Boolean(globalPushEnabled);
+    return control(effectiveOn ? "notifications_off" : "notifications_on");
+  };
+  $("global-push-toggle")?.addEventListener("click", toggleGlobalPush);
+  $("records-global-push-toggle")?.addEventListener("click", toggleGlobalPush);
+  $("account-push-toggle")?.addEventListener("click", () =>
+    control(accountPushEnabled ? "notifications_off" : "notifications_on")
+  );
+  $("clear-alert-history")?.addEventListener("click", () => control("clear-alert-history"));
   for (const name of ["create", "rename", "enable", "disable", "remove", "restore"])
     $(`account-${name}`)?.addEventListener("click", () => manageAccount(name));
 
@@ -1330,7 +1435,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   doc.addEventListener?.("visibilitychange", () => { if (doc.hidden) stopTimer(); else if (state) pollOps(); });
   controls();
   return {
-    render, renderOps, refresh, pollOps, action, control, clearSecrets, loggedOut,
+    render, renderOps, refresh, pollOps, action, control, globalControl, clearSecrets, loggedOut,
     saveAndCheck, selectVerifyAndFinish, pauseAndSwitchMode, pauseAndApplyPolicy, setTab,
     state: () => state,
   };

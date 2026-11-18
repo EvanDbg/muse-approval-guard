@@ -68,7 +68,7 @@ test("sessions, writes and supplied Origin must match actual authority",async t=
   }
   assert.deepEqual(x.calls,["check","check"]);
   const r=await x.request(origins[0],"/api/login",{password});
-  assert.match(r.headers["set-cookie"][0],/^__Host-muse_admin=[a-f0-9]{64}; Path=\/; Secure; HttpOnly; SameSite=Strict$/);
+  assert.match(r.headers["set-cookie"][0],/^__Host-muse_admin=[a-f0-9]{64}; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000$/);
 });
 test("duplicate Host and Origin rejected using raw TCP headers",async t=>{
   const x=await fixture(t);

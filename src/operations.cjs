@@ -40,7 +40,7 @@ function historyRow(key, s, archived = false) {
     scopeConformity: choose(s.scopeConformity, ["verified", "mismatch", "unknown", "not_applicable"]), at: time(s.at),
     totalAttempts: count(s.totalAttempts ?? s.attempts?.length ?? (s.decision ? 1 : 0)), totalCycles: count(s.totalCycles), archived};
 }
-function snapshot({config, store, engine, gate, session, archiveMetrics, archiveRows, notifications}) {
+function snapshot({config, store, engine, gate, session, archiveMetrics, archiveRows, notifications, alertHistory = [], pushMeta = null}) {
   const entries = Object.entries(store.state.submissions), uncertain = entries.filter(([,s]) => s.status === "uncertain");
   const waiting = uncertain.filter(([,s]) => s.retryWaiting);
   const times = waiting.map(([,s]) => time(s.nextRetryAt)).filter(x => x !== null);
@@ -62,6 +62,12 @@ function snapshot({config, store, engine, gate, session, archiveMetrics, archive
     readbackDegraded:engine.readbackDegraded === true, login:{terminal:choose(store.state.login.terminal,codes), otpUncertain:store.state.login.otpIntent}},
     policy:policy(config), session:session.status(), capacity:{stateBytes,limitBytes:8388608,submissions:entries.length,limitSubmissions:10000,
       warning:entries.length >= 7000 || stateBytes >= 5*1024*1024 || archiveMetrics.healthy === false, archived:count(archiveMetrics.count),archiveBytes:count(archiveMetrics.bytes)},
-    notifications:notifications.status(), pending, history};
+    notifications:{
+      ...notifications.status(),
+      pushEnabled: pushMeta ? pushMeta.effective : notifications.pushEnabled !== false,
+      accountPushEnabled: pushMeta ? pushMeta.account : notifications.pushEnabled !== false,
+      globalPushEnabled: pushMeta ? pushMeta.global : notifications.pushEnabled !== false,
+      history: alertHistory,
+    }, pending, history};
 }
 module.exports = {Controls, snapshot};

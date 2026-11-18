@@ -1117,6 +1117,64 @@ dd.mono-text {
   flex-wrap: wrap;
 }
 
+.compact-setting-row {
+  padding: 10px 0;
+}
+
+/* Native iOS / macOS Green Toggle Switch */
+.apple-switch {
+  position: relative;
+  width: 46px;
+  min-height: 28px;
+  height: 28px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--fill-tertiary);
+  justify-content: flex-start;
+  flex-shrink: 0;
+  transition: background 0.22s var(--ease-spring);
+}
+
+.apple-switch:hover:not(:disabled) {
+  background: rgba(118, 118, 128, 0.24);
+}
+
+.apple-switch.is-on {
+  background: var(--green-dot);
+}
+
+.apple-switch.is-on:hover:not(:disabled) {
+  background: var(--green-dot);
+  filter: brightness(0.96);
+}
+
+.apple-switch-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.22), 0 0.5px 1px rgba(0, 0, 0, 0.12);
+  transition: transform 0.22s var(--ease-spring);
+}
+
+.apple-switch.is-on .apple-switch-thumb {
+  transform: translateX(18px);
+}
+
+.alerts-subgrid {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 0.5px solid var(--separator);
+}
+
+.sublist-title {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
 .apple-select {
   width: auto;
   min-width: 210px;

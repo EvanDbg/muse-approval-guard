@@ -1,7 +1,7 @@
 name: muse-approval-guard
 services:
   guardian:
-    image: muse-approval-guard:0.7.5
+    image: muse-approval-guard:0.7.6
     build:
       context: .
       target: runtime
@@ -27,6 +27,7 @@ services:
       MUSE_ADMIN_HOST: 0.0.0.0
       MUSE_ADMIN_PORT: "8789"
       MUSE_ADMIN_AUTH_FILE: /app/admin-auth/admin-auth.json
+      MUSE_ADMIN_SESSIONS_FILE: /app/data/admin-sessions.json
     ports:
       - "127.0.0.1:18761:8789"
     volumes:

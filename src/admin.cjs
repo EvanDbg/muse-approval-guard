@@ -2,7 +2,7 @@
 const http = require("node:http"),
   fs = require("node:fs"),
   path = require("node:path");
-const { AdminAuth } = require("./admin-auth.cjs");
+const { AdminAuth, AdminSessionStore } = require("./admin-auth.cjs");
 const { AdminPassword } = require("./admin-password.cjs");
 const { fault, readJSON } = require("./state.cjs");
 const COOKIE = "__Host-muse_admin";
@@ -69,6 +69,7 @@ function adminEnvironment(env = process.env) {
     port,
     authFile: env.MUSE_ADMIN_AUTH_FILE ||
       path.join(env.MUSE_SECRETS_DIR || "/app/secrets", "admin-auth.json"),
+    ...(env.MUSE_ADMIN_SESSIONS_FILE ? { sessionsFile: env.MUSE_ADMIN_SESSIONS_FILE } : {}),
     auth: readJSON(
       env.MUSE_ADMIN_AUTH_FILE ||
         path.join(env.MUSE_SECRETS_DIR || "/app/secrets", "admin-auth.json"),
@@ -140,6 +141,7 @@ async function createAdmin({
   port = 8789,
   auth: material,
   authFile,
+  sessionsFile,
   controller,
   operations,
   accounts,
@@ -149,16 +151,19 @@ async function createAdmin({
 }) {
   const configured = validatedOrigins(origin, origins);
   const limiter = { inflight: 0 };
+  const sessionStore = sessionsFile ? new AdminSessionStore(sessionsFile) : null;
   const authorities = new Map(configured.map(url => [url.host, {
     origin: url.origin,
     auth: new AdminAuth(material, { clock, sessionTtlMs, limiter,
+      sessionStore,
+      authorityKey: url.host,
       maxSessions: Math.floor(128 / configured.length),
       maxFailures: Math.floor(256 / configured.length) }),
     controlTimes: [],
   }]));
   const password = new AdminPassword(authFile, authorities, limiter);
   const now = clock || Date.now;
-  const actions = ["pause", "resume", "observe", "approve", "policy_once", "policy_retry", "reset-login-breaker", "check", "archive", "test-notification"];
+  const actions = ["pause", "resume", "observe", "approve", "policy_once", "policy_retry", "reset-login-breaker", "check", "archive", "test-notification", "notifications_on", "notifications_off", "clear-alert-history"];
   const accountActions = [...actions, "enable", "disable", "restore"];
   function controlBudget(scope, emergency) {
     scope.controlTimes = scope.controlTimes.filter(at => now() - at < 60000);
@@ -221,20 +226,26 @@ async function createAdmin({
         }
         const id = sessionId(req),
           session = auth.get(id);
+        const cookieMaxAge = Math.max(1, Math.floor(auth.ttl / 1000));
+        const slideCookie = () => {
+          if (!session?.cookieNeedsRefresh) return {};
+          session.cookieNeedsRefresh = false;
+          return { "Set-Cookie": `${COOKIE}=${id}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${cookieMaxAge}` };
+        };
         if (accounts && req.method === "GET" && req.url === "/api/accounts") {
           if (!session) throw fault("UNAUTHORIZED");
-          send(200, accounts.snapshot());
+          send(200, accounts.snapshot(), slideCookie());
           return;
         }
         if (req.method === "GET" && req.url === "/api/ops") {
           if (!session) throw fault("UNAUTHORIZED");
           if (!operations) throw fault("NOT_READY");
-          send(200, operations.snapshot());
+          send(200, operations.snapshot(), slideCookie());
           return;
         }
         if (req.method === "GET" && req.url === "/api/status") {
           if (!session) throw fault("UNAUTHORIZED");
-          send(200, { ...controller.status(), csrfToken: session.csrf, passwordChangeAvailable: password.available });
+          send(200, { ...controller.status(), csrfToken: session.csrf, passwordChangeAvailable: password.available }, slideCookie());
           return;
         }
         const accountRoute = accounts && /^\/api\/accounts\/(default|[a-f0-9]{32})\/(session|check|select-vm|finish|label|control|remove)$/.exec(req.url);
@@ -285,7 +296,7 @@ async function createAdmin({
             200,
             { ok: true },
             {
-              "Set-Cookie": `${COOKIE}=${created.id}; Path=/; Secure; HttpOnly; SameSite=Strict`,
+              "Set-Cookie": `${COOKIE}=${created.id}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${cookieMaxAge}`,
             },
           );
           return;
@@ -313,11 +324,11 @@ async function createAdmin({
         }
         if (req.url === "/api/ops/control") {
           shape(input, ["action"]);
-          if (Object.keys(input).length !== 1 || !(accounts ? ["pause", "resume"] : actions).includes(input.action)) throw fault("BAD_REQUEST");
+          if (Object.keys(input).length !== 1 || !(accounts ? ["pause", "resume", "notifications_on", "notifications_off"] : actions).includes(input.action)) throw fault("BAD_REQUEST");
           if (!operations) throw fault("NOT_READY");
           controlBudget(scope, input.action === "pause");
           const ops = await operations.control(input.action);
-          send(200, {ok:true, ops});
+          send(200, {ok:true, ops}, slideCookie());
           return;
         }
         if (accountCreate || accountRoute) {

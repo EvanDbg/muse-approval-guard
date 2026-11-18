@@ -325,8 +325,22 @@
                         </svg>
                         <h3 id="notification-title">Telegram 通知</h3>
                       </div>
-                      <button id="ops-test-notification" class="secondary btn-compact" type="button">发送测试…</button>
+                      <div class="action-cluster">
+                        <span id="push-mode-badge" class="badge badge-ok">自动推送</span>
+                        <button id="ops-test-notification" class="secondary btn-compact" type="button">发送测试…</button>
+                      </div>
                     </div>
+
+                    <div class="setting-row compact-setting-row">
+                      <div class="setting-info">
+                        <span class="setting-label">自动推送告警到 Telegram</span>
+                        <span id="push-toggle-caption" class="setting-desc">关闭后异常仅在后台「记录与告警」中留存，不再发消息打扰</span>
+                      </div>
+                      <button id="global-push-toggle" class="apple-switch is-on" role="switch" aria-checked="true" aria-label="切换全局 Telegram 自动推送" type="button">
+                        <span class="apple-switch-thumb" aria-hidden="true"></span>
+                      </button>
+                    </div>
+
                     <dl class="inset-list">
                       <div class="inset-row"><dt>通道配置</dt><dd id="ops-notifications"></dd></div>
                       <div class="inset-row"><dt>投递状态</dt><dd id="ops-notification-delivery"></dd></div>
@@ -375,9 +389,51 @@
               <div class="records-stack">
                 <section class="apple-group card" aria-labelledby="alerts-heading">
                   <div class="group-header">
-                    <h3 id="alerts-heading">当前活动告警（最近缓存）</h3>
+                    <div class="icon-heading">
+                      <svg class="section-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+                        <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+                      </svg>
+                      <h3 id="alerts-heading">后台告警通知中心（最近缓存）</h3>
+                    </div>
+                    <div class="action-cluster">
+                      <span id="records-push-badge" class="badge badge-ok">Telegram 推送已开启</span>
+                      <button id="clear-alert-history" class="secondary btn-compact" type="button">清空已恢复告警</button>
+                    </div>
                   </div>
-                  <ul id="ops-alerts" class="record-list record-list-compact"></ul>
+
+                  <div class="settings-rows">
+                    <div id="records-global-push-row" class="setting-row compact-setting-row">
+                      <div class="setting-info">
+                        <span class="setting-label">全局 Telegram 自动推送总开关</span>
+                        <span class="setting-desc">关闭后全部账号的异常与恢复均只在此处后台展示，不推送到 Telegram</span>
+                      </div>
+                      <button id="records-global-push-toggle" class="apple-switch is-on" role="switch" aria-checked="true" aria-label="切换全局推送总开关" type="button">
+                        <span class="apple-switch-thumb" aria-hidden="true"></span>
+                      </button>
+                    </div>
+
+                    <div id="account-push-row" class="setting-row compact-setting-row" hidden>
+                      <div class="setting-info">
+                        <span class="setting-label">当前账号独立推送开关</span>
+                        <span class="setting-desc">在全局开启的前提下，可单独静默或开启此账号的 Telegram 推送</span>
+                      </div>
+                      <button id="account-push-toggle" class="apple-switch is-on" role="switch" aria-checked="true" aria-label="切换当前账号推送开关" type="button">
+                        <span class="apple-switch-thumb" aria-hidden="true"></span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="ops-grid alerts-subgrid">
+                    <div>
+                      <span class="sublist-title">当前活动告警</span>
+                      <ul id="ops-alerts" class="record-list record-list-compact"></ul>
+                    </div>
+                    <div>
+                      <span class="sublist-title">历史告警记录（含已恢复）</span>
+                      <ul id="ops-alert-history" class="record-list record-list-compact"></ul>
+                    </div>
+                  </div>
                 </section>
 
                 <div class="ops-grid">
