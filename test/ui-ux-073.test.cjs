@@ -221,3 +221,68 @@ test("074 1-click pauseAndSwitchMode, pauseAndApplyPolicy, history filters, and 
   doc.getElementById("theme-toggle").listeners.click();
   assert.equal(doc.documentElement.attributes["data-theme"], "dark");
 });
+
+test("075 restarted running or bound accounts never show false onboarding banner; only unbound or auth-broken accounts prompt", async () => {
+  const doc = dom();
+  const stateData = {
+    version: "0.7.0",
+    multiAccount: true,
+    globalPaused: false,
+    storageBlocked: false,
+    accounts: [
+      // Account A: restarted running account (activeVM present, draft.finished reset to false, transient UPSTREAM_UNAVAILABLE)
+      makeAccount(A, "重启后运行号", {
+        status: { paused: false, mode: "approve", upstream: "degraded", reason: "UPSTREAM_UNAVAILABLE" },
+        onboarding: {
+          mode: "approve",
+          paused: false,
+          credentialConfigured: true,
+          connection: "untested",
+          finished: false,
+          activeVM: { id: "vm-prod-1", name: "Prod VM" },
+        },
+      }),
+      // Account B: brand-new unbound account
+      makeAccount(B, "全新待接入号"),
+      // Account C: bound account whose session genuinely failed with HTTP_401
+      makeAccount(C, "过期失效号", {
+        status: { paused: true, mode: "observe", upstream: "blocked", reason: "HTTP_401" },
+        onboarding: {
+          mode: "observe",
+          paused: true,
+          credentialConfigured: true,
+          connection: "untested",
+          finished: false,
+          activeVM: { id: "vm-prod-3", name: "Expired VM" },
+        },
+      }),
+    ],
+  };
+
+  const app = createApp(doc, async url => {
+    if (url === "/api/status") return response({ multiAccount: true, csrfToken: "csrf-075" });
+    return response(stateData);
+  }, { confirm: () => true });
+  await app.refresh();
+
+  // 1. Account A (restarted running with activeVM & finished=false): NO onboarding prompt!
+  assert.equal(doc.getElementById("onboarding-guide-callout").hidden, true);
+  assert.equal(doc.getElementById("tab-badge-onboarding").textContent, "已绑定");
+  assert.equal(doc.getElementById("bound-device-card").hidden, false);
+  assert.equal(doc.getElementById("wizard-collapsible").classList.contains("is-collapsed"), true);
+
+  // 2. Switch to Account B (brand-new unbound): shows "尚未完成会话接入"
+  doc.getElementById("account-list").children[1].listeners.click();
+  assert.equal(doc.getElementById("onboarding-guide-callout").hidden, false);
+  assert.match(doc.getElementById("onboarding-callout-title").textContent, /尚未完成会话接入/);
+  assert.equal(doc.getElementById("tab-badge-onboarding").textContent, "待接入");
+  assert.equal(doc.getElementById("bound-device-card").hidden, true);
+
+  // 3. Switch to Account C (auth broken HTTP_401): shows "会话已失效，请更新 Cookie"
+  doc.getElementById("account-list").children[2].listeners.click();
+  assert.equal(doc.getElementById("onboarding-guide-callout").hidden, false);
+  assert.match(doc.getElementById("onboarding-callout-title").textContent, /会话已失效/);
+  assert.equal(doc.getElementById("tab-badge-onboarding").textContent, "需更新");
+  assert.equal(doc.getElementById("bound-device-card").hidden, true);
+  assert.equal(doc.getElementById("wizard-collapsible").classList.contains("is-collapsed"), false);
+});

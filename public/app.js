@@ -213,7 +213,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       setTab("onboarding", false);
       return;
     }
-    if (!userPickedTab && hasOps && activeTab === "onboarding" && state?.finished) {
+    if (!userPickedTab && hasOps && activeTab === "onboarding" && hasBoundSession(state) && !isSessionBroken(state)) {
       setTab("overview", false);
     }
     if (activeTab === "settings" && (!multi || !currentAccount())) {
@@ -647,40 +647,77 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     }
   }
 
+  const AUTH_BROKEN_REASONS = new Set([
+    "HTTP_401", "HTTP_403", "NO_SESSION", "NO_CREDENTIALS",
+    "AUTH_BLOCKED", "LOGIN_TERMINAL", "LOGIN_BREAKER", "COOKIES_INVALID",
+  ]);
+
+  function hasBoundSession(s) {
+    return Boolean(s?.activeVM || s?.finished || (s && s.paused === false));
+  }
+
+  function isSessionBroken(s) {
+    return s?.connection === "invalid" ||
+      Boolean(ops?.status?.login?.terminal) ||
+      AUTH_BROKEN_REASONS.has(ops?.status?.reason);
+  }
+
+  function isRenewalInProgress(s) {
+    return Boolean(s?.activeVM && !s?.finished && (s?.connection === "connected" || s?.connection === "error" || s?.selectedVM));
+  }
+
   function updateWizardProgress(s) {
     const badge = $("onboarding-progress-badge");
-    const boundHealthy = Boolean(s.finished && s.connection !== "invalid");
-    const step1 = !s.credentialConfigured || s.connection === "invalid";
-    const step2 = !step1 && !s.finished;
+    const bound = hasBoundSession(s);
+    const broken = isSessionBroken(s);
+    const renewal = isRenewalInProgress(s);
+    const showBoundCard = bound && !broken;
+    const step1 = (!bound || renewal || rebindExpanded || broken) && (!s.credentialConfigured || s.connection === "invalid" || (s.activeVM && s.connection === "untested"));
+    const step2 = !step1 && (!bound || renewal) && !s.finished;
 
     setClass($("wizard-step-1"), "is-current-step", step1);
     setClass($("wizard-step-2"), "is-current-step", step2);
 
     if ($("bound-device-card")) {
-      $("bound-device-card").hidden = !boundHealthy;
-      if (boundHealthy && $("bound-device-name")) {
-        $("bound-device-name").textContent = s.activeVM ? short(s.activeVM.name || s.activeVM.id) : "已绑定工作 VM";
+      $("bound-device-card").hidden = !showBoundCard;
+      if (showBoundCard && $("bound-device-name")) {
+        $("bound-device-name").textContent = s.activeVM ? short(s.activeVM.name || s.activeVM.id) : "已绑定工作会话";
+      }
+      if (showBoundCard && $("bound-device-sub")) {
+        $("bound-device-sub").textContent = (s.mode === "observe" && s.paused)
+          ? "会话已绑定生效。如需更换过期 Cookie，可展开下方更新向导。"
+          : "会话正在工作。如需更换 Cookie，请先暂停并切为观察模式。";
       }
       if ($("toggle-rebind-wizard")) {
-        $("toggle-rebind-wizard").textContent = rebindExpanded ? "收起更新向导" : "更新会话 Cookie…";
+        $("toggle-rebind-wizard").textContent = (rebindExpanded || renewal) ? "收起更新向导" : "更新会话 Cookie…";
       }
     }
-    setClass($("wizard-collapsible"), "is-collapsed", boundHealthy && !rebindExpanded);
+    setClass($("wizard-collapsible"), "is-collapsed", showBoundCard && !rebindExpanded && !renewal);
 
     if (badge) {
-      badge.textContent = s.finished ? "已连接绑定" : step2 ? "请选择目标 VM" : "待导入会话";
-      setAttr(badge, "data-tone", s.finished ? "ok" : "warn");
+      badge.textContent = broken ? "会话已失效" : (bound && !renewal) ? "已连接绑定" : step2 ? "请选择目标 VM" : "待导入会话";
+      setAttr(badge, "data-tone", broken ? "danger" : (bound && !renewal) ? "ok" : "warn");
     }
     if ($("tab-badge-onboarding")) {
-      $("tab-badge-onboarding").textContent = s.finished ? "已绑定" : "待接入";
+      $("tab-badge-onboarding").textContent = broken ? "需更新" : bound ? "已绑定" : "待接入";
     }
     if ($("onboarding-guide-callout")) {
-      const needsAttention = Boolean((ops || multi) && activeTab !== "onboarding" && (!s.finished || s.connection === "invalid"));
+      const needsAttention = Boolean((ops || multi) && activeTab !== "onboarding" && (!bound || broken));
       $("onboarding-guide-callout").hidden = !needsAttention;
-      if (needsAttention && $("onboarding-callout-title")) {
-        $("onboarding-callout-title").textContent = s.connection === "invalid"
-          ? "Muse 会话已失效，请更新 Cookie"
-          : "此账号尚未完成会话接入";
+      if (needsAttention) {
+        if ($("onboarding-callout-title")) {
+          $("onboarding-callout-title").textContent = broken
+            ? "当前 Muse 会话已失效，请更新 Cookie"
+            : "此账号尚未完成会话接入";
+        }
+        if ($("onboarding-callout-desc")) {
+          $("onboarding-callout-desc").textContent = broken
+            ? "请先暂停并切换为观察模式，随后导入新的会话 Cookie 完成续期。"
+            : "只需粘贴 Cookie 并点击目标 VM，两步即可完成绑定。";
+        }
+        if ($("jump-to-onboarding")) {
+          $("jump-to-onboarding").textContent = broken ? "前往更新 Cookie →" : "开始接入 →";
+        }
       }
     }
   }
@@ -719,7 +756,11 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       vmSignature = signature;
     }
     $("selected-vm").textContent = s.selectedVM ? `已选择：${short(s.selectedVM.name || s.selectedVM.id)}${s.vmChecked ? " · 只读验证通过" : " · 待只读验证"}` : "尚未选择 VM";
-    $("finish-state").textContent = s.finished ? "已完成接入（默认保持观察 + 已暂停）。" : "选择目标 VM 后将自动完成验证与绑定。";
+    $("finish-state").textContent = s.finished
+      ? "已完成接入（默认保持观察 + 已暂停）。"
+      : (hasBoundSession(s) && !isRenewalInProgress(s))
+        ? "当前工作会话已绑定生效；如需续期可导入新 Cookie 后重新验证。"
+        : "选择目标 VM 后将自动完成验证与绑定。";
 
     updateWizardProgress(s);
     syncTabs();
