@@ -151,11 +151,11 @@
               <div id="hero-badges" class="badge-group"></div>
             </div>
 
-            <!-- 未完成接入提示横幅 -->
-            <div id="onboarding-guide-callout" class="apple-banner apple-banner-blue" hidden>
+            <!-- 智能状态行动横幅（原地启用/恢复/更新 Cookie/解除全局暂停） -->
+            <div id="onboarding-guide-callout" class="apple-banner apple-banner-blue" data-tone="info" hidden>
               <div class="apple-banner-body">
                 <strong id="onboarding-callout-title">此账号尚未完成会话接入</strong>
-                <span id="onboarding-callout-desc">只需粘贴 Cookie 并点击目标 VM，两步即可完成绑定。</span>
+                <span id="onboarding-callout-desc">按 3 步引导粘贴 Cookie 并选定工作 VM，即可一键启动运行。</span>
               </div>
               <button id="jump-to-onboarding" class="btn-primary btn-compact" type="button">开始接入 →</button>
             </div>
@@ -167,7 +167,7 @@
                 <span id="tab-badge-overview" class="seg-pill"></span>
               </button>
               <button id="tab-btn-onboarding" class="seg-item" data-tab="onboarding" type="button">
-                <span>会话接入</span>
+                <span>会话与 Cookie</span>
                 <span id="tab-badge-onboarding" class="seg-pill"></span>
               </button>
               <button id="tab-btn-records" class="seg-item" data-tab="records" type="button">
@@ -302,7 +302,10 @@
                       </svg>
                       <h3 id="session-title">会话保活</h3>
                     </div>
-                    <button id="ops-reset" class="secondary btn-compact" type="button">重置登录保护…</button>
+                    <div class="action-cluster">
+                      <button id="overview-renew-cookie" class="btn-primary btn-compact" type="button">更新 Cookie</button>
+                      <button id="ops-reset" class="secondary btn-compact" type="button">重置登录保护…</button>
+                    </div>
                   </div>
 
                   <p id="ops-session" class="group-lead"></p>
@@ -468,9 +471,34 @@
             </div>
           </section>
 
-          <!-- 视图 2：Apple 设置助理式 2 步会话接入 -->
-          <section id="pane-onboarding" class="tab-pane" aria-label="会话接入设置助理">
-            <!-- 已绑定账号展示 Apple ID 设备风格卡片，默认收起下方表单 -->
+          <!-- 视图 2：会话与 Cookie（一键更新 Cookie + 线性 3 步首次接入引导） -->
+          <section id="pane-onboarding" class="tab-pane" aria-label="会话与 Cookie 引导">
+            <!-- 线性 3 步进度指示条（Stepper） -->
+            <ol id="flow-stepper" class="apple-stepper card" aria-label="接入进度">
+              <li id="stepper-1" class="stepper-node is-active">
+                <span class="stepper-num">1</span>
+                <div class="stepper-text">
+                  <strong id="stepper-1-title">导入 Cookie</strong>
+                  <span id="stepper-1-desc">粘贴 hatch_sess 或拖入 JSON</span>
+                </div>
+              </li>
+              <li id="stepper-2" class="stepper-node">
+                <span class="stepper-num">2</span>
+                <div class="stepper-text">
+                  <strong id="stepper-2-title">选择工作 VM</strong>
+                  <span id="stepper-2-desc">校验权限并完成安全绑定</span>
+                </div>
+              </li>
+              <li id="stepper-3" class="stepper-node">
+                <span class="stepper-num">3</span>
+                <div class="stepper-text">
+                  <strong id="stepper-3-title">启动运行</strong>
+                  <span id="stepper-3-desc">原地一键确认开启审批或观察</span>
+                </div>
+              </li>
+            </ol>
+
+            <!-- 已绑定账号展示 Apple ID 设备风格卡片，默认收起下方更新卡片 -->
             <section id="bound-device-card" class="card device-card" hidden>
               <div class="device-card-main">
                 <div class="device-icon" aria-hidden="true">
@@ -483,44 +511,68 @@
                 <div class="device-meta">
                   <div class="device-title-row">
                     <strong id="bound-device-name">已绑定工作 VM</strong>
-                    <span class="badge badge-ok">已激活绑定</span>
+                    <span id="bound-device-badge" class="badge badge-ok">已激活绑定</span>
                   </div>
-                  <p id="bound-device-sub" class="stage-subtitle">会话已接入。如需更换过期 Cookie，可展开下方更新向导。</p>
+                  <p id="bound-device-sub" class="stage-subtitle">会话已绑定生效。需要更换 Cookie 时，点击右侧即可一键更新。</p>
                 </div>
                 <div class="action-cluster">
-                  <button id="toggle-rebind-wizard" class="secondary btn-compact" type="button">更新会话 Cookie…</button>
-                  <button id="jump-to-overview" class="btn-primary btn-compact" type="button">返回运行概览</button>
+                  <button id="toggle-rebind-wizard" class="btn-primary btn-compact" type="button">更新会话 Cookie…</button>
+                  <button id="jump-to-overview" class="secondary btn-compact" type="button">返回运行概览</button>
                 </div>
               </div>
             </section>
 
-            <!-- 会话状态摘要行 -->
-            <section class="summary card apple-group" aria-label="接入状态">
-              <div class="group-header">
-                <h3>会话连接状态</h3>
-                <span id="onboarding-progress-badge" class="tag">待导入会话</span>
+            <!-- 原地完成态与一键启动卡片（更新 Cookie 或新账号绑定完成后立即出现） -->
+            <section id="onboarding-launch-card" class="card launch-card" hidden>
+              <div class="launch-card-head">
+                <div class="launch-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+                    <polyline points="22 4 12 14.01 9 11.01" />
+                  </svg>
+                </div>
+                <div class="launch-meta">
+                  <h3 id="launch-card-title">会话接入已完成</h3>
+                  <p id="launch-card-desc" class="stage-subtitle">当前安全保持「观察模式 · 已暂停」。你可以在此直接一键启动运行：</p>
+                </div>
               </div>
-              <dl class="inset-list kpi-grid-4">
-                <div class="inset-row"><dt>Cookie 凭据</dt><dd id="presence"></dd></div>
-                <div class="inset-row"><dt>连接校验</dt><dd id="connection"></dd></div>
-                <div class="inset-row"><dt>上次检查</dt><dd id="last-check" class="mono-text"></dd></div>
-                <div class="inset-row"><dt>绑定工作 VM</dt><dd id="active-vm" class="mono-text"></dd></div>
-              </dl>
-              <div id="post-finish-callout" hidden></div>
+              <div id="launch-global-pause-note" class="launch-note" hidden>
+                <span>当前处于全局暂停状态，需先解除全局暂停门闩后才能恢复账号运行。</span>
+                <button id="launch-clear-global-pause" class="secondary btn-compact" type="button">解除全局暂停…</button>
+              </div>
+              <div class="launch-actions">
+                <button id="launch-approve-resume" class="btn-primary btn-compact" type="button">开启自动审批并运行…</button>
+                <button id="launch-observe-resume" class="secondary btn-compact" type="button">仅以观察模式运行…</button>
+                <button id="launch-goto-overview" class="btn-pill btn-pill-sm" type="button">暂不启动，返回概览</button>
+              </div>
             </section>
 
-            <!-- 2 步极简设置助理（已绑定时默认折叠，点击“更新会话 Cookie”展开） -->
+            <!-- 实时自动化编排进度反馈面板 -->
+            <section id="auto-flow-progress" class="card flow-progress-card" hidden>
+              <div class="group-header">
+                <h3 id="auto-flow-title">自动处理进度</h3>
+                <span id="auto-flow-badge" class="badge badge-neutral">执行中</span>
+              </div>
+              <ol id="auto-flow-steps" class="flow-progress-list"></ol>
+              <p id="auto-flow-hint" class="flow-progress-hint" role="status" aria-live="polite"></p>
+            </section>
+
+            <!-- 核心向导区（已绑定且健康时默认折叠，点击“更新会话 Cookie”或异常失效时自动展开） -->
             <div id="wizard-collapsible" class="wizard-assistant">
               <div class="wizard-grid steps">
-                <!-- 第 1 步：导入 Cookie -->
+                <!-- 第 1 步：导入 / 一键更新 Cookie -->
                 <section id="wizard-step-1" class="card wizard-card">
                   <div class="wizard-step-head">
                     <span class="step-badge">1</span>
                     <div>
-                      <h2>导入 Muse 会话</h2>
-                      <p class="wizard-sub">粘贴 <code>hatch_sess</code> 值或拖入导出的 Cookie JSON</p>
+                      <h2 id="wizard-step-1-heading">导入 Muse 会话</h2>
+                      <p id="wizard-step-1-sub" class="wizard-sub">粘贴 <code>hatch_sess</code> 值或拖入导出的 Cookie JSON</p>
                     </div>
                   </div>
+
+                  <p id="renew-auto-note" class="renew-auto-note" hidden>
+                    系统将自动完成前置准备（启用 / 暂停 / 观察模式 / 重置保护）、验证新 Cookie 并重新绑定原工作 VM，无需手工切换页面。
+                  </p>
 
                   <label for="cookie">会话凭据（提交后自动清除）</label>
                   <input id="cookie" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="65536" placeholder="粘贴 hatch_sess 原始值或 JSON 数组…" />
@@ -540,11 +592,12 @@
                   </div>
 
                   <div class="wizard-actions">
-                    <button id="save-and-check" class="btn-primary btn-block" type="button">继续：保存并读取候选 VM</button>
+                    <button id="one-click-renew" class="btn-primary btn-block" type="button" hidden>一键更新 Cookie</button>
+                    <button id="save-and-check" class="btn-primary btn-block" type="button">继续：验证并读取候选 VM</button>
                   </div>
                 </section>
 
-                <!-- 第 2 步：点击目标 VM 一键完成接入 -->
+                <!-- 第 2 步：点击目标 VM 一键完成接入（更新已有账号时自动隐藏右栏，仅保留底部高级调试） -->
                 <section id="wizard-step-2" class="card wizard-card">
                   <div class="wizard-step-head">
                     <span class="step-badge">2</span>
@@ -558,26 +611,41 @@
 
                   <p id="selected-vm" class="group-footnote">尚未选择 VM</p>
                   <p id="finish-state" class="hint-inline">需要选定 VM，并再次通过只读检查。</p>
-
-                  <!-- 分步调试控制收纳折叠（保留完整底层能力与测试契约） -->
-                  <details id="wizard-step-3" class="apple-disclosure finish">
-                    <summary>展开分步精细操作（保存 Cookie / 检查连接 / 选择 VM / 完成接入）</summary>
-                    <div class="manual-controls-box">
-                      <label for="vm">手动选择 VM</label>
-                      <select id="vm">
-                        <option value="">请先检查连接</option>
-                      </select>
-                      <div class="button-row">
-                        <button id="save" class="secondary btn-compact" type="button">保存 Cookie</button>
-                        <button id="check" class="secondary btn-compact" type="button">检查连接</button>
-                        <button id="select" class="secondary btn-compact" type="button">选择 VM</button>
-                        <button id="finish" class="btn-primary btn-compact" type="button">完成接入</button>
-                      </div>
-                    </div>
-                  </details>
                 </section>
               </div>
             </div>
+
+            <!-- 会话状态摘要与分步精细控制 -->
+            <section class="summary card apple-group" aria-label="接入状态">
+              <div class="group-header">
+                <h3>会话连接状态</h3>
+                <span id="onboarding-progress-badge" class="tag">待导入会话</span>
+              </div>
+              <dl class="inset-list kpi-grid-4">
+                <div class="inset-row"><dt>Cookie 凭据</dt><dd id="presence"></dd></div>
+                <div class="inset-row"><dt>连接校验</dt><dd id="connection"></dd></div>
+                <div class="inset-row"><dt>上次检查</dt><dd id="last-check" class="mono-text"></dd></div>
+                <div class="inset-row"><dt>绑定工作 VM</dt><dd id="active-vm" class="mono-text"></dd></div>
+              </dl>
+              <div id="post-finish-callout" hidden></div>
+
+              <!-- 分步调试控制收纳折叠（保留完整底层能力与测试契约） -->
+              <details id="wizard-step-3" class="apple-disclosure finish">
+                <summary>展开分步精细操作（保存 Cookie / 检查连接 / 选择 VM / 完成接入）</summary>
+                <div class="manual-controls-box">
+                  <label for="vm">手动选择 VM</label>
+                  <select id="vm">
+                    <option value="">请先检查连接</option>
+                  </select>
+                  <div class="button-row">
+                    <button id="save" class="secondary btn-compact" type="button">保存 Cookie</button>
+                    <button id="check" class="secondary btn-compact" type="button">检查连接</button>
+                    <button id="select" class="secondary btn-compact" type="button">选择 VM</button>
+                    <button id="finish" class="btn-primary btn-compact" type="button">完成接入</button>
+                  </div>
+                </div>
+              </details>
+            </section>
           </section>
 
           <!-- 视图 4：账号设置（macOS 系统设置分组列表，单状态无冗余按钮） -->

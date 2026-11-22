@@ -165,7 +165,60 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   let historyFilter = "all", historyQuery = "";
   let rebindExpanded = false;
   let globalPushEnabled = true, accountPushEnabled = true;
+  let bannerAction = "goto-onboard";
+  let launchPrompt = null; // { accountId, kind: "renew" | "onboard", recommendApprove: boolean, vmName: string }
+  let flowProgress = null; // { title, badge, badgeTone, steps: [{ label, status }], hint, hintTone }
   let confirmResolver = null, toastTimer = null;
+
+  function renderFlowProgress() {
+    const card = $("auto-flow-progress");
+    if (!card) return;
+    if (!flowProgress || !Array.isArray(flowProgress.steps) || !flowProgress.steps.length) {
+      card.hidden = true;
+      $("auto-flow-steps")?.replaceChildren();
+      if ($("auto-flow-hint")) $("auto-flow-hint").textContent = "";
+      return;
+    }
+    card.hidden = false;
+    if ($("auto-flow-title")) $("auto-flow-title").textContent = flowProgress.title || "自动处理进度";
+    const badge = $("auto-flow-badge");
+    if (badge) {
+      badge.textContent = flowProgress.badge || "执行中";
+      setClass(badge, "badge-ok", flowProgress.badgeTone === "ok");
+      setClass(badge, "badge-danger", flowProgress.badgeTone === "danger");
+      setClass(badge, "badge-warn", flowProgress.badgeTone === "warn");
+      setClass(badge, "badge-neutral", !["ok", "danger", "warn"].includes(flowProgress.badgeTone));
+    }
+    const list = $("auto-flow-steps");
+    if (list) {
+      list.replaceChildren();
+      const marks = { done: "✓", active: "…", error: "✕", pending: "○", skip: "–" };
+      for (const step of flowProgress.steps) {
+        const li = mk("li", "flow-step-item");
+        setAttr(li, "data-status", step.status || "pending");
+        li.append(mk("span", "flow-step-mark", marks[step.status] || "○"), mk("span", "", step.label));
+        list.append(li);
+      }
+    }
+    const hint = $("auto-flow-hint");
+    if (hint) {
+      hint.textContent = flowProgress.hint || "";
+      setAttr(hint, "data-tone", flowProgress.hintTone || "info");
+    }
+  }
+
+  function clearFlowProgress() {
+    flowProgress = null;
+    renderFlowProgress();
+  }
+
+  function openCookieFlow(expand = true) {
+    if (expand) rebindExpanded = true;
+    clearFlowProgress();
+    setTab("onboarding", true);
+    if (state) updateWizardProgress(state);
+    $("cookie")?.focus?.();
+  }
 
   function syncPushToggles() {
     const gOn = Boolean(globalPushEnabled);
@@ -339,6 +392,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
 
   function clearAccountDetail() {
     clearSecrets(); clearOps(); vmSignature = ""; labelOwner = ""; rebindExpanded = false;
+    launchPrompt = null; clearFlowProgress();
     for (const id of ["connection", "presence", "last-check", "active-vm", "selected-vm", "finish-state", "safety", "account-heading", "account-state"])
       if ($(id)) $(id).textContent = "";
     $("vm")?.replaceChildren();
@@ -564,17 +618,36 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     return name === "check";
   }
 
+  function canAutoPrepare() {
+    if (!state?.csrfToken || busy) return false;
+    if (multi) {
+      const a = currentAccount();
+      return Boolean(a && !a.removed && !accounts?.storageBlocked && !accountStorageBlocked());
+    }
+    return !["STATE_CORRUPT", "STATE_INVALID", "STATE_WRITE_FAILED", "STORAGE_BLOCKED"].includes(ops?.status?.reason);
+  }
+
   function controls() {
     passwordControls();
     const safe = state?.mode === "observe" && state?.paused;
+    const autoReady = canAutoPrepare();
     for (const id of ["login-button", "logout", "refresh", "upload", "password", "cookie", "vm"]) if ($(id)) $(id).disabled = busy;
     $("save").disabled = busy || !safe;
-    if ($("save-and-check")) $("save-and-check").disabled = $("save").disabled;
+    if ($("save-and-check")) $("save-and-check").disabled = !autoReady;
+    if ($("one-click-renew")) $("one-click-renew").disabled = !autoReady || !state?.activeVM?.id;
     $("check").disabled = busy || !safe || !state?.credentialConfigured;
     $("select").disabled = busy || !safe || !state?.candidates?.length || state?.connection !== "connected";
     $("finish").disabled = busy || !safe || !state?.vmChecked || !state?.selectedVM || state?.finished;
     for (const [id, name] of Object.entries(OP_BUTTONS)) if ($(id)) $(id).disabled = !allowed(name);
     if ($("policy-quick-pause")) $("policy-quick-pause").disabled = !allowed("pause");
+    if ($("overview-renew-cookie")) $("overview-renew-cookie").disabled = !autoReady;
+
+    // Launch card controls
+    const globalPaused = Boolean(multi && accounts?.globalPaused);
+    const launchBlocked = busy || !state?.csrfToken || globalPaused || Boolean(multi && accounts?.storageBlocked) || accountStorageBlocked();
+    if ($("launch-approve-resume")) $("launch-approve-resume").disabled = launchBlocked;
+    if ($("launch-observe-resume")) $("launch-observe-resume").disabled = launchBlocked;
+    if ($("launch-clear-global-pause")) $("launch-clear-global-pause").disabled = !state?.csrfToken || busy || !globalPaused || Boolean(accounts?.storageBlocked);
 
     // Single-state contextual button visibility (eliminates paired disabled button noise)
     if (ops?.status) {
@@ -614,8 +687,10 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
 
     if (multi) {
       const a = currentAccount(), available = !!a && a.enabled && !a.removed && !accounts?.storageBlocked && !accountStorageBlocked();
+      const inputAvailable = !!a && !a.removed && !accounts?.storageBlocked && !accountStorageBlocked();
       const finished = state?.finished === true, boundID = state?.activeVM?.id;
-      for (const id of ["save", "save-and-check", "check", "select", "finish", "cookie", "upload"]) if ($(id)) $(id).disabled ||= !available;
+      for (const id of ["save", "check", "select", "finish"]) if ($(id)) $(id).disabled ||= !available;
+      for (const id of ["cookie", "upload"]) if ($(id)) $(id).disabled ||= !inputAvailable;
       $("select").disabled ||= finished || !!(boundID && $("vm").value !== boundID);
       $("vm").disabled ||= finished || !available;
       $("logout").disabled = busy;
@@ -684,8 +759,9 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       setClass(card, "is-selected", isSelected || isFinishedBound);
 
       const info = mk("div", "vm-card-info");
+      const titleText = vm.name ? short(vm.name) : "未命名工作 VM";
       info.append(
-        mk("span", "vm-card-title", vm.name ? short(vm.name) : "未命名工作 VM"),
+        mk("span", "vm-card-title", list.length === 1 && !s.activeVM ? `${titleText} · 推荐` : titleText),
         mk("span", "vm-card-id mono-text", short(vm.id))
       );
 
@@ -727,31 +803,102 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
 
   function updateWizardProgress(s) {
     const badge = $("onboarding-progress-badge");
+    const a = multi ? currentAccount() : null;
     const bound = hasBoundSession(s);
     const broken = isSessionBroken(s);
     const renewal = isRenewalInProgress(s);
+    const renewMode = Boolean(s?.activeVM?.id);
     const showBoundCard = bound && !broken;
+    const showLaunch = Boolean(
+      (launchPrompt && (!multi || launchPrompt.accountId === selectedAccount) && s.paused) ||
+      (s.finished && s.paused && !broken && (!multi || (a && a.enabled && !a.removed)))
+    );
+    if (s.paused === false && launchPrompt && (!multi || launchPrompt.accountId === selectedAccount)) {
+      launchPrompt = null;
+    }
+
     const step1 = (!bound || renewal || rebindExpanded || broken) && (!s.credentialConfigured || s.connection === "invalid" || (s.activeVM && s.connection === "untested"));
     const step2 = !step1 && (!bound || renewal) && !s.finished;
 
     setClass($("wizard-step-1"), "is-current-step", step1);
     setClass($("wizard-step-2"), "is-current-step", step2);
+    setClass($("wizard-collapsible"), "is-renew-mode", renewMode);
 
+    // Update linear 3-step stepper (visible for unbound setup, active renewal, or post-finish launch)
+    const stepper = $("flow-stepper");
+    if (stepper) {
+      const showStepper = !showBoundCard || rebindExpanded || renewal || showLaunch;
+      stepper.hidden = !showStepper;
+      if (showStepper) {
+        if ($("stepper-1-title")) $("stepper-1-title").textContent = renewMode ? "粘贴新 Cookie" : "导入 Cookie";
+        if ($("stepper-1-desc")) $("stepper-1-desc").textContent = renewMode ? "自动准备环境并校验凭据" : "粘贴 hatch_sess 或拖入 JSON";
+        if ($("stepper-2-title")) $("stepper-2-title").textContent = renewMode ? "自动绑定原 VM" : "选择工作 VM";
+        if ($("stepper-2-desc")) $("stepper-2-desc").textContent = renewMode ? "自动匹配原 VM 并完成验证" : "校验权限并完成安全绑定";
+        if ($("stepper-3-title")) $("stepper-3-title").textContent = renewMode ? "一键恢复运行" : "启动运行";
+        if ($("stepper-3-desc")) $("stepper-3-desc").textContent = renewMode ? "确认后切回批准模式并运行" : "原地一键确认开启审批或观察";
+
+        const stage = showLaunch || (bound && !broken && !rebindExpanded && !renewal) ? 3 : step2 ? 2 : 1;
+        setClass($("stepper-1"), "is-done", stage > 1);
+        setClass($("stepper-1"), "is-active", stage === 1);
+        setClass($("stepper-2"), "is-done", stage > 2);
+        setClass($("stepper-2"), "is-active", stage === 2);
+        setClass($("stepper-3"), "is-done", !s.paused && bound && !broken);
+        setClass($("stepper-3"), "is-active", stage === 3 && s.paused);
+      }
+    }
+
+    // Update Step 1 headings & primary button between "One-Click Renew" and "First-Time Onboarding"
+    if ($("wizard-step-1-heading")) {
+      $("wizard-step-1-heading").textContent = renewMode ? "一键更新 Muse 会话 Cookie" : "导入 Muse 会话";
+    }
+    if ($("wizard-step-1-sub")) {
+      $("wizard-step-1-sub").textContent = renewMode
+        ? `当前已绑定：${short(s.activeVM.name || s.activeVM.id)} · 粘贴新的 hatch_sess 或拖入 Cookie JSON`
+        : "粘贴 hatch_sess 值或拖入导出的 Cookie JSON";
+    }
+    if ($("renew-auto-note")) $("renew-auto-note").hidden = !renewMode;
+    if ($("one-click-renew")) $("one-click-renew").hidden = !renewMode;
+    if ($("save-and-check")) $("save-and-check").hidden = renewMode;
+
+    // Update Bound Device Card
     if ($("bound-device-card")) {
       $("bound-device-card").hidden = !showBoundCard;
       if (showBoundCard && $("bound-device-name")) {
         $("bound-device-name").textContent = s.activeVM ? short(s.activeVM.name || s.activeVM.id) : "已绑定工作会话";
       }
       if (showBoundCard && $("bound-device-sub")) {
-        $("bound-device-sub").textContent = (s.mode === "observe" && s.paused)
-          ? "会话已绑定生效。如需更换过期 Cookie，可展开下方更新向导。"
-          : "会话正在工作。如需更换 Cookie，请先暂停并切为观察模式。";
+        $("bound-device-sub").textContent = s.paused
+          ? "会话已绑定。需要换新 Cookie 时点击右侧，系统将自动完成校验与原 VM 续期。"
+          : "会话正在运行。如需更换 Cookie，点击右侧即可自动安全暂停、换新并引导恢复。";
       }
       if ($("toggle-rebind-wizard")) {
-        $("toggle-rebind-wizard").textContent = (rebindExpanded || renewal) ? "收起更新向导" : "更新会话 Cookie…";
+        $("toggle-rebind-wizard").textContent = (rebindExpanded || renewal) ? "收起更新面板" : "更新会话 Cookie…";
       }
     }
     setClass($("wizard-collapsible"), "is-collapsed", showBoundCard && !rebindExpanded && !renewal);
+
+    // Update In-Place Completion & Launch Card
+    const launchCard = $("onboarding-launch-card");
+    if (launchCard) {
+      launchCard.hidden = !showLaunch;
+      if (showLaunch) {
+        const isRenew = launchPrompt?.kind === "renew" || (renewMode && !launchPrompt);
+        const recommendApprove = launchPrompt ? launchPrompt.recommendApprove : true;
+        if ($("launch-card-title")) {
+          $("launch-card-title").textContent = isRenew ? "Cookie 已更新并完成校验" : "账号会话接入已完成";
+        }
+        if ($("launch-card-desc")) {
+          const vmLabel = launchPrompt?.vmName || (s.activeVM ? short(s.activeVM.name || s.activeVM.id) : "目标工作 VM");
+          $("launch-card-desc").textContent = `已安全绑定「${vmLabel}」，当前保持「观察模式 · 已暂停」。可直接在此一键启动运行：`;
+        }
+        if ($("launch-approve-resume")) {
+          $("launch-approve-resume").textContent = (isRenew && recommendApprove) ? "恢复自动审批并运行…" : "开启自动审批并运行…";
+        }
+        if ($("launch-global-pause-note")) {
+          $("launch-global-pause-note").hidden = !(multi && accounts?.globalPaused);
+        }
+      }
+    }
 
     if (badge) {
       badge.textContent = broken ? "会话已失效" : (bound && !renewal) ? "已连接绑定" : step2 ? "请选择目标 VM" : "待导入会话";
@@ -760,23 +907,43 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     if ($("tab-badge-onboarding")) {
       $("tab-badge-onboarding").textContent = broken ? "需更新" : bound ? "已绑定" : "待接入";
     }
-    if ($("onboarding-guide-callout")) {
-      const needsAttention = Boolean((ops || multi) && activeTab !== "onboarding" && (!bound || broken));
-      $("onboarding-guide-callout").hidden = !needsAttention;
-      if (needsAttention) {
-        if ($("onboarding-callout-title")) {
-          $("onboarding-callout-title").textContent = broken
-            ? "当前 Muse 会话已失效，请更新 Cookie"
-            : "此账号尚未完成会话接入";
-        }
-        if ($("onboarding-callout-desc")) {
-          $("onboarding-callout-desc").textContent = broken
-            ? "请先暂停并切换为观察模式，随后导入新的会话 Cookie 完成续期。"
-            : "只需粘贴 Cookie 并点击目标 VM，两步即可完成绑定。";
-        }
-        if ($("jump-to-onboarding")) {
-          $("jump-to-onboarding").textContent = broken ? "前往更新 Cookie →" : "开始接入 →";
-        }
+
+    // Smart Global Action Banner (in-place recovery across all tabs)
+    const callout = $("onboarding-guide-callout");
+    if (callout) {
+      let show = false, tone = "info", title = "", desc = "", btnText = "";
+      if (multi && a?.removed) {
+        show = true; tone = "warn"; bannerAction = "restore";
+        title = "此账号已软移除（历史记录已保留）";
+        desc = "如需继续使用，可直接在此一键恢复账号，无需切换页面。";
+        btnText = "恢复此账号…";
+      } else if (multi && a && !a.enabled) {
+        show = true; tone = "warn"; bannerAction = "enable";
+        title = "此账号已停用";
+        desc = "后台轮询与保活已停止；你可以直接启用，或前往「会话与 Cookie」一键更新 Cookie（将自动启用）。";
+        btnText = "启用账号";
+      } else if ((ops || multi) && activeTab !== "onboarding" && broken) {
+        show = true; tone = "danger"; bannerAction = "goto-renew";
+        title = "当前 Muse 会话已失效，请更新 Cookie";
+        desc = "粘贴新的 hatch_sess 后点击「一键更新 Cookie」，系统将自动完成环境准备与原 VM 重新绑定。";
+        btnText = "立即更新 Cookie →";
+      } else if ((ops || multi) && activeTab !== "onboarding" && !bound) {
+        show = true; tone = "info"; bannerAction = "goto-onboard";
+        title = "此账号尚未完成会话接入";
+        desc = "按 3 步引导粘贴 Cookie 并选定工作 VM，即可一键启动运行。";
+        btnText = "开始接入 →";
+      } else if (multi && accounts?.globalPaused) {
+        show = true; tone = "warn"; bannerAction = "global-resume";
+        title = "全局安全暂停已开启";
+        desc = "所有子账号暂不可恢复运行；解除全局暂停不会自动恢复子账号，解除后可逐个确认启动。";
+        btnText = "解除全局暂停…";
+      }
+      callout.hidden = !show;
+      if (show) {
+        setAttr(callout, "data-tone", tone);
+        if ($("onboarding-callout-title")) $("onboarding-callout-title").textContent = title;
+        if ($("onboarding-callout-desc")) $("onboarding-callout-desc").textContent = desc;
+        if ($("jump-to-onboarding")) $("jump-to-onboarding").textContent = btnText;
       }
     }
   }
@@ -961,6 +1128,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     globalPauseFlight = null; accountPauses.clear();
     historyFilter = "all"; historyQuery = ""; rebindExpanded = false;
     globalPushEnabled = true; accountPushEnabled = true;
+    launchPrompt = null; clearFlowProgress();
     if ($("history-search")) $("history-search").value = "";
     for (const k of ["all", "approved", "pending", "mismatch"]) setClass($(`filter-${k}`), "is-active", k === "all");
     if ($("create-account-drawer")) $("create-account-drawer").hidden = true;
@@ -1057,18 +1225,21 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       }
       if (success) success(result);
       const createdId = route === "/api/accounts" && validAccountID(result.accountId) ? result.accountId : null;
+      if (createdId && accounts?.accounts.some(a => a.id === createdId)) {
+        selectAccount(createdId, "onboarding");
+        $("cookie")?.focus?.();
+      }
       message(
         route.endsWith("/session") ? "Cookie 已保存，输入已清空。" :
         route.endsWith("/select-vm") ? "已选择目标 VM。" :
         route.endsWith("/finish") ? "接入完成，当前安全保持观察模式且已暂停。" :
-        createdId ? "新账号已创建（观察 + 已暂停）。" :
+        createdId ? "新账号已创建，请粘贴 Muse Cookie 开始第 1 步接入。" :
         actionName === "notifications_off" ? (root ? "已关闭全局 Telegram 自动推送，告警仅在后台记录。" : "已关闭当前账号 Telegram 自动推送，告警仅在后台记录。") :
         actionName === "notifications_on" ? (root ? "已开启全局 Telegram 自动推送。" : "已开启当前账号 Telegram 自动推送。") :
         actionName === "clear-alert-history" ? "已清空已恢复告警记录。" :
         root ? "全局控制已生效。解除全局暂停不会恢复子账号。" :
         "操作已生效。",
         "ok",
-        createdId ? { label: "切换到新账号 →", onClick: () => selectAccount(createdId, "onboarding") } :
         route.endsWith("/finish") ? { label: "前往运行概览 →", onClick: () => setTab("overview", true) } : null
       );
       return true;
@@ -1200,41 +1371,266 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     }
   }
 
-  // Step 1: 1-click Save Cookie + Discover VMs
-  async function saveAndCheck() {
-    if ($("save")?.disabled) return;
-    const raw = uploaded || $("cookie").value;
-    if (!raw || !raw.trim()) { message(operationError("NO_SESSION"), "warn"); return; }
-    const startAccount = selectedAccount, startAuth = authEpoch;
-    const saved = await action("/api/session", { cookie: raw }, clearSecrets);
-    if (!saved || startAuth !== authEpoch || (multi && selectedAccount !== startAccount)) return;
-    if (!$("check")?.disabled && state?.credentialConfigured) {
-      const checked = await action("/api/check", {});
-      if (checked && state?.candidates?.length) {
-        message(`发现 ${state.candidates.length} 台候选 VM，点击目标 VM「选定并完成接入」即可完成。`, "ok");
+  async function confirmPrompt(text, meta = {}) {
+    if (realBrowserModal) return openConfirmModal(text, meta);
+    return Boolean(environment.confirm?.(text));
+  }
+
+  // Safely prepares account state (enable -> pause -> observe -> reset login breaker) before onboarding/renewal
+  async function prepareForOnboarding(startAccount, startAuth) {
+    const stillValid = () => startAuth === authEpoch && (!multi || selectedAccount === startAccount);
+    if (multi) {
+      const a = currentAccount();
+      if (!a || a.removed || accounts?.storageBlocked || accountStorageBlocked()) {
+        return { ok: false, reason: "账号当前不可操作，请先确认账号状态或存储保护。" };
       }
+      if (!a.enabled) {
+        const enabledOk = await multiAction(`/api/accounts/${a.id}/control`, { action: "enable" });
+        if (!enabledOk || !stillValid()) return { ok: false, reason: "自动启用账号失败，请刷新后重试。" };
+      }
+    }
+    if (!state?.paused) {
+      const pausedOk = await action("/api/ops/control", { action: "pause" });
+      if (!pausedOk || !stillValid()) return { ok: false, reason: "自动暂停账号失败，请刷新后重试。" };
+    }
+    if (ops?.status?.busy) {
+      return { ok: false, reason: "工作进程正在收尾，请稍等 2 秒后重新点击。" };
+    }
+    if (state?.mode !== "observe") {
+      if (!allowed("observe")) return { ok: false, reason: "无法切换为观察模式，请检查账号当前状态。" };
+      const observeOk = await action("/api/ops/control", { action: "observe" });
+      if (!observeOk || !stillValid()) return { ok: false, reason: "自动切换观察模式失败，请刷新后重试。" };
+    }
+    if (ops?.status?.login?.terminal || ops?.status?.login?.otpUncertain) {
+      if (ops.status.login.otpUncertain) {
+        const okOtp = await confirmPrompt(
+          "检测到上次验证码提交结果不确定，重置登录保护前请先人工确认账号与验证码状态。确认继续重置并更新 Cookie？",
+          { title: "确认重置登录保护", accept: "继续重置" }
+        );
+        if (!okOtp || !stillValid()) return { ok: false, reason: "已取消重置登录保护。" };
+      }
+      if (!allowed("reset-login-breaker")) return { ok: false, reason: "当前无法重置登录保护，请稍后重试。" };
+      const resetOk = await action("/api/ops/control", { action: "reset-login-breaker" });
+      if (!resetOk || !stillValid()) return { ok: false, reason: "自动重置登录保护失败，请刷新后重试。" };
+    }
+    if (!(state?.mode === "observe" && state?.paused)) {
+      return { ok: false, reason: "账号未进入观察与暂停安全态，请刷新确认。" };
+    }
+    return { ok: true };
+  }
+
+  // One-click Cookie renewal for already-bound accounts (auto-prepares environment + re-binds immutable activeVM)
+  async function oneClickRenewCookie() {
+    if (!canAutoPrepare() || !state?.activeVM?.id) return false;
+    let raw = uploaded || $("cookie").value;
+    if (!raw || !raw.trim()) {
+      message("请先粘贴新的 hatch_sess 值或拖入 Cookie JSON 文件。", "warn");
+      $("cookie")?.focus?.();
+      return false;
+    }
+    if (raw.trimStart().startsWith("[")) {
+      try { raw = importCookieJSON(raw); }
+      catch { clearSecrets(); message(operationError("COOKIES_INVALID"), "danger"); return false; }
+    }
+    const startAccount = selectedAccount, startAuth = authEpoch;
+    const stillValid = () => startAuth === authEpoch && (!multi || selectedAccount === startAccount);
+    const targetVmId = state.activeVM.id;
+    const targetVmName = short(state.activeVM.name || targetVmId);
+    const hadApproveBefore = state.mode === "approve";
+    clearSecrets();
+
+    const steps = [
+      { label: "准备安全环境（启用 / 暂停 / 观察模式 / 重置保护）", status: "active" },
+      { label: "保存并校验新 Cookie", status: "pending" },
+      { label: `自动匹配原绑定 VM（${targetVmName}）并完成接入`, status: "pending" },
+      { label: "更新完成，等待原地确认启动", status: "pending" },
+    ];
+    const updateProgress = (badge, badgeTone, hint, hintTone = "info") => {
+      flowProgress = { title: "一键更新 Cookie 进度", badge, badgeTone, steps: steps.map(x => ({ ...x })), hint, hintTone };
+      renderFlowProgress();
+    };
+    const failAt = (idx, hint) => {
+      steps[idx].status = "error";
+      updateProgress("已安全中止", "danger", hint, "danger");
+      message(hint, "danger");
+      return false;
+    };
+
+    updateProgress("执行中", "warn", "正在自动准备安全环境…");
+    try {
+      const prep = await prepareForOnboarding(startAccount, startAuth);
+      if (!prep.ok) return failAt(0, prep.reason);
+      if (!stillValid()) return false;
+      steps[0].status = "done";
+      steps[1].status = "active";
+      updateProgress("执行中", "warn", "正在保存并校验新 Cookie…");
+
+      const saved = await action("/api/session", { cookie: raw });
+      raw = "";
+      if (!saved || !stillValid()) return failAt(1, "新 Cookie 格式无效或保存失败，请核对后重新粘贴。");
+
+      const checked = await action("/api/check", {});
+      if (!checked || !stillValid()) return failAt(1, "连接校验请求失败，请检查网络或稍后重试。");
+      if (state?.connection !== "connected") {
+        return failAt(1, "新 Cookie 验证未通过（可能已过期或无效），请重新复制最新的 hatch_sess 后重试。");
+      }
+
+      const matched = (state.candidates || []).find(v => v.id === targetVmId);
+      if (!matched) {
+        return failAt(2, `新 Cookie 未返回原绑定的工作 VM（${targetVmName}）。请确认登录的是同一个 Muse 账号；如需绑定其他 VM 请新建账号。`);
+      }
+
+      steps[1].status = "done";
+      steps[2].status = "active";
+      updateProgress("执行中", "warn", `正在只读验证并重新绑定「${targetVmName}」…`);
+
+      $("vm").value = targetVmId;
+      controls();
+      const selected = await action("/api/select-vm", { vmId: targetVmId, revision: state.revision });
+      if (!selected || !stillValid()) return failAt(2, "自动选定原工作 VM 失败，请刷新后重试。");
+
+      const verified = await action("/api/check", {});
+      if (!verified || !state?.vmChecked || !stillValid()) {
+        return failAt(2, "原工作 VM 只读权限校验未通过，请确认账号权限后重试。");
+      }
+
+      const finished = await action("/api/finish", {});
+      if (!finished || !stillValid()) return failAt(2, "完成接入提交失败，请刷新确认状态。");
+
+      steps[2].status = "done";
+      steps[3].status = "done";
+      rebindExpanded = false;
+      launchPrompt = { accountId: selectedAccount, kind: "renew", recommendApprove: hadApproveBefore, vmName: targetVmName };
+      updateProgress("已完成", "ok", "新 Cookie 已生效并完成验证，请点击上方按钮一键确认启动运行。", "ok");
+      updateWizardProgress(state);
+      controls();
+      message("Cookie 更新并验证成功！请在页面内一键确认启动运行。", "ok");
+      return true;
+    } finally {
+      raw = "";
     }
   }
 
-  // Step 2: 1-click Select VM + Verify + Finish Onboarding (2-Step Setup Assistant)
+  // Step 1: 1-click Save Cookie + Discover VMs (for first-time onboarding; auto-prepares if needed)
+  async function saveAndCheck() {
+    if (!canAutoPrepare()) return false;
+    let raw = uploaded || $("cookie").value;
+    if (!raw || !raw.trim()) {
+      message(operationError("NO_SESSION"), "warn");
+      $("cookie")?.focus?.();
+      return false;
+    }
+    if (raw.trimStart().startsWith("[")) {
+      try { raw = importCookieJSON(raw); }
+      catch { clearSecrets(); message(operationError("COOKIES_INVALID"), "danger"); return false; }
+    }
+    const startAccount = selectedAccount, startAuth = authEpoch;
+    const stillValid = () => startAuth === authEpoch && (!multi || selectedAccount === startAccount);
+    const needsPrep = (multi && !currentAccount()?.enabled) || !state?.paused || state?.mode !== "observe" ||
+      Boolean(ops?.status?.login?.terminal || ops?.status?.login?.otpUncertain);
+    clearSecrets();
+    try {
+      if (needsPrep) {
+        const prep = await prepareForOnboarding(startAccount, startAuth);
+        if (!prep.ok || !stillValid()) {
+          if (prep.reason) message(prep.reason, "danger");
+          return false;
+        }
+      }
+      const saved = await action("/api/session", { cookie: raw });
+      raw = "";
+      if (!saved || !stillValid()) return false;
+      if (!$("check")?.disabled && state?.credentialConfigured) {
+        const checked = await action("/api/check", {});
+        if (checked && state?.candidates?.length) {
+          message(
+            state.candidates.length === 1
+              ? "已发现 1 台工作 VM，点击右侧「选定并完成接入」即可完成绑定。"
+              : `发现 ${state.candidates.length} 台候选 VM，点击目标 VM「选定并完成接入」即可完成。`,
+            "ok"
+          );
+        }
+      }
+      return true;
+    } finally {
+      raw = "";
+    }
+  }
+
+  // Step 2: 1-click Select VM + Verify + Finish Onboarding (3-Step Setup Assistant)
   async function selectVerifyAndFinish(vmId) {
     if (!vmId || busy || !state) return;
     const startAccount = selectedAccount, startAuth = authEpoch;
+    const stillValid = () => startAuth === authEpoch && (!multi || selectedAccount === startAccount);
+    const vmMatch = (state.candidates || []).find(v => v.id === vmId);
+    const vmName = short(vmMatch?.name || vmId);
     $("vm").value = vmId;
     controls();
     if (state.selectedVM?.id !== vmId) {
       if ($("select")?.disabled) return;
       const selected = await action("/api/select-vm", { vmId, revision: state.revision });
-      if (!selected || startAuth !== authEpoch || (multi && selectedAccount !== startAccount)) return;
+      if (!selected || !stillValid()) return;
     }
     if (!state?.vmChecked) {
       if ($("check")?.disabled) return;
       const verified = await action("/api/check", {});
-      if (!verified || !state?.vmChecked || startAuth !== authEpoch || (multi && selectedAccount !== startAccount)) return;
+      if (!verified || !state?.vmChecked || !stillValid()) return;
     }
     if (!$("finish")?.disabled && state?.selectedVM?.id === vmId && state?.vmChecked && !state?.finished) {
-      await action("/api/finish", {});
+      const done = await action("/api/finish", {});
+      if (done && stillValid()) {
+        launchPrompt = { accountId: selectedAccount, kind: "onboard", recommendApprove: true, vmName };
+        updateWizardProgress(state);
+        controls();
+        message("绑定已完成！请在下方一键确认启动运行。", "ok");
+      }
     }
+  }
+
+  // Step 3: In-place 1-click launch right after onboarding or Cookie renewal (explicit confirmation required)
+  async function launchAfterOnboarding(targetMode = "approve") {
+    if (!state?.csrfToken || busy || !ops?.status) return false;
+    if (multi && accounts?.globalPaused) {
+      message("当前处于全局暂停状态，请先解除全局暂停再启动此账号。", "warn");
+      return false;
+    }
+    const startAccount = selectedAccount, startAuth = authEpoch;
+    const stillValid = () => startAuth === authEpoch && (!multi || selectedAccount === startAccount);
+    const isApprove = targetMode === "approve";
+    const text = isApprove
+      ? "确认切换为批准模式并立即恢复运行？恢复后将按当前策略自动处理待批准请求。"
+      : "确认以观察模式立即恢复运行？观察模式仅监测记录，不会自动批准请求。";
+    const confirmed = await confirmPrompt(text, {
+      title: isApprove ? "开启自动审批并运行" : "以观察模式运行",
+      accept: isApprove ? "开启并运行" : "开始运行",
+    });
+    if (!confirmed || !stillValid()) return false;
+
+    if (ops?.status?.login?.terminal && !ops?.status?.login?.otpUncertain && allowed("reset-login-breaker")) {
+      const resetOk = await action("/api/ops/control", { action: "reset-login-breaker" });
+      if (!resetOk || !stillValid()) return false;
+    }
+    if (isApprove && state.mode !== "approve") {
+      if (!allowed("approve")) {
+        message("当前无法切换为批准模式，请检查账号保护状态。", "warn");
+        return false;
+      }
+      const approveOk = await action("/api/ops/control", { action: "approve" });
+      if (!approveOk || !stillValid()) return false;
+    }
+    if (state.paused) {
+      if (!allowed("resume")) {
+        message("当前无法恢复运行，请检查登录保护或存储状态。", "warn");
+        return false;
+      }
+      const resumeOk = await action("/api/ops/control", { action: "resume" });
+      if (!resumeOk || !stillValid()) return false;
+    }
+    launchPrompt = null;
+    clearFlowProgress();
+    setTab("overview", true);
+    message(isApprove ? "已开启自动审批并开始运行。" : "已以观察模式开始运行。", "ok");
+    return true;
   }
 
   // Smart 1-click Pause + Switch Mode when currently running
@@ -1321,11 +1717,27 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   for (const name of ["overview", "onboarding", "records", "settings"]) {
     $(`tab-btn-${name}`)?.addEventListener("click", () => setTab(name, true));
   }
-  $("jump-to-onboarding")?.addEventListener("click", () => setTab("onboarding", true));
+  $("jump-to-onboarding")?.addEventListener("click", () => {
+    if (bannerAction === "restore") return manageAccount("restore");
+    if (bannerAction === "enable") return manageAccount("enable");
+    if (bannerAction === "global-resume") return globalControl("resume");
+    return openCookieFlow(bannerAction === "goto-renew");
+  });
+  $("overview-renew-cookie")?.addEventListener("click", () => openCookieFlow(true));
   $("jump-to-overview")?.addEventListener("click", () => setTab("overview", true));
+  $("launch-goto-overview")?.addEventListener("click", () => {
+    launchPrompt = null;
+    clearFlowProgress();
+    setTab("overview", true);
+  });
+  $("launch-approve-resume")?.addEventListener("click", () => launchAfterOnboarding("approve"));
+  $("launch-observe-resume")?.addEventListener("click", () => launchAfterOnboarding("observe"));
+  $("launch-clear-global-pause")?.addEventListener("click", () => globalControl("resume"));
+  $("one-click-renew")?.addEventListener("click", oneClickRenewCookie);
   $("toggle-rebind-wizard")?.addEventListener("click", () => {
     rebindExpanded = !rebindExpanded;
     if (state) updateWizardProgress(state);
+    if (rebindExpanded) $("cookie")?.focus?.();
   });
   $("policy-quick-pause")?.addEventListener("click", () => control("pause"));
   $("smart-mode-switch")?.addEventListener("click", pauseAndSwitchMode);
@@ -1436,7 +1848,8 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   controls();
   return {
     render, renderOps, refresh, pollOps, action, control, globalControl, clearSecrets, loggedOut,
-    saveAndCheck, selectVerifyAndFinish, pauseAndSwitchMode, pauseAndApplyPolicy, setTab,
+    saveAndCheck, oneClickRenewCookie, selectVerifyAndFinish, launchAfterOnboarding,
+    pauseAndSwitchMode, pauseAndApplyPolicy, setTab,
     state: () => state,
   };
 }

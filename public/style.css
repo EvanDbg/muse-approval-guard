@@ -870,6 +870,22 @@ button.btn-block {
   font-size: 13px;
 }
 
+.apple-banner[data-tone="warn"] {
+  background: var(--orange-soft);
+}
+
+.apple-banner[data-tone="danger"] {
+  background: var(--red-soft);
+}
+
+.apple-banner[data-tone="danger"] strong {
+  color: var(--red);
+}
+
+.apple-banner[data-tone="warn"] strong {
+  color: var(--orange);
+}
+
 .apple-banner-body {
   display: flex;
   flex-direction: column;
@@ -1271,7 +1287,226 @@ dd.mono-text {
   line-height: 1.55;
 }
 
-/* Apple ID Device Card & 2-Step Setup Assistant */
+/* Apple ID Device Card, Linear Stepper, Launch Card & Automated Flow Progress */
+.apple-stepper {
+  list-style: none;
+  margin: 0 0 14px;
+  padding: 14px 18px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.stepper-node {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  opacity: 0.52;
+  transition: opacity 0.2s var(--ease-spring);
+}
+
+.stepper-node.is-active,
+.stepper-node.is-done {
+  opacity: 1;
+}
+
+.stepper-num {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--fill-tertiary);
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.stepper-node.is-active .stepper-num {
+  background: var(--blue);
+  color: #ffffff;
+}
+
+.stepper-node.is-done .stepper-num {
+  background: var(--green-dot);
+  color: #ffffff;
+}
+
+.stepper-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.stepper-text strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.stepper-text span {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.launch-card {
+  margin-bottom: 14px;
+  border-color: var(--green-dot);
+  box-shadow: 0 0 0 1px rgba(52, 199, 89, 0.22), var(--shadow-card);
+}
+
+.launch-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.launch-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: var(--green-soft);
+  color: var(--green);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.launch-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.launch-meta {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.launch-note {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--orange-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.launch-actions {
+  margin-top: 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.flow-progress-card {
+  margin-bottom: 14px;
+}
+
+.flow-progress-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.flow-step-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.flow-step-item[data-status="active"] {
+  color: var(--ink);
+  font-weight: 560;
+}
+
+.flow-step-item[data-status="done"] {
+  color: var(--ink-secondary);
+}
+
+.flow-step-item[data-status="error"] {
+  color: var(--red);
+  font-weight: 560;
+}
+
+.flow-step-mark {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+  background: var(--fill-tertiary);
+  color: var(--muted);
+}
+
+.flow-step-item[data-status="active"] .flow-step-mark {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+
+.flow-step-item[data-status="done"] .flow-step-mark {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.flow-step-item[data-status="error"] .flow-step-mark {
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+.flow-progress-hint {
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.flow-progress-hint[data-tone="danger"] {
+  color: var(--red);
+}
+
+.flow-progress-hint[data-tone="ok"] {
+  color: var(--green);
+}
+
+.renew-auto-note {
+  margin: 6px 0 4px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--blue-soft);
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.wizard-assistant {
+  margin-bottom: 14px;
+}
+
+.wizard-assistant.is-renew-mode .wizard-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.wizard-assistant.is-renew-mode #wizard-step-2 {
+  display: none;
+}
+
 .device-card {
   margin-bottom: 14px;
 }
@@ -1725,6 +1960,7 @@ dd.mono-text {
     padding: 14px 16px 28px;
   }
   .account-list,
+  .apple-stepper,
   .wizard-grid,
   .ops-grid,
   .inset-list.overview-grid,
