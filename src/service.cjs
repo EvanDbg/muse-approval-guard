@@ -10,13 +10,14 @@ const {
   importSession,
   makeOnboardingCheck,
 } = require("./provider.cjs");
-const { Onboarding, Exclusive } = require("./onboarding.cjs");
+const { Onboarding, Exclusive, normalizeCookie } = require("./onboarding.cjs");
 const { createAdmin } = require("./admin.cjs");
 const { Session, storageError } = require("./session.cjs");
 const { Controls, snapshot } = require("./operations.cjs");
 const { Archive } = require("./archive.cjs");
 const { Notifications } = require("./notifications.cjs");
 const { NotificationPrefs, AlertHistory } = require("./alert-log.cjs");
+const { buildAccountCookieView } = require("./agent-api.cjs");
 async function probe(socket) {
   return new Promise((resolve, reject) => {
     const c = net.createConnection(socket);
@@ -92,6 +93,7 @@ async function startService({
   notificationSecretsDir = secretsDir,
   notificationPrefs = null,
   accountId,
+  accountActive = () => true,
   startPaused = false,
   activationGuard,
   controlGuard = () => {},
@@ -99,7 +101,7 @@ async function startService({
   if (admin && config.autoLogin) throw fault("ADMIN_AUTOLOGIN_FORBIDDEN");
   config = structuredClone(config);
   const gate = new Exclusive();
-  let onboarding, adminServer, session, controls, archive, notifications, alertHistory, notifPrefs, opsTimer;
+  let onboarding, adminServer, session, controls, archive, notifications, alertHistory, notifPrefs, opsTimer, cookieStatus, renewCookie;
   let archiveMetrics = {count:0,bytes:0,approvedScopeMismatch:0,healthy:true}, archiveRows = [];
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const socket = path.join(dataDir, "control.sock");
@@ -147,14 +149,22 @@ async function startService({
       engine.reason = "STATE_WRITE_FAILED";
     }
   }
-  const pushMeta = () => ({
-    global: notifPrefs ? notifPrefs.globalEnabled() : true,
-    account: notifPrefs ? notifPrefs.accountEnabled(accountId || "default") : true,
-    effective: notifPrefs ? notifPrefs.effective(accountId || "default") : true,
-  });
+  const pushMeta = () => {
+    const active = accountActive() !== false;
+    const global = notifPrefs ? notifPrefs.globalEnabled() : true;
+    const account = notifPrefs ? notifPrefs.accountEnabled(accountId || "default") : true;
+    return {
+      global,
+      account,
+      effective: active && global && account,
+      policy: notifications?.pushPolicy || notificationOptions?.pushPolicy || "legacy",
+    };
+  };
   const refreshPushState = () => {
-    if (notifications && notifPrefs) {
-      notifications.setPushEnabled(notifPrefs.effective(accountId || "default"));
+    if (notifications) {
+      const active = accountActive() !== false;
+      const prefOn = notifPrefs ? notifPrefs.effective(accountId || "default") : true;
+      notifications.setPushEnabled(active && prefOn);
     }
   };
   const ops = () => snapshot({
@@ -431,8 +441,88 @@ async function startService({
       archive,
     );
     if (storageFailed) storageFault();
+    cookieStatus = () =>
+      buildAccountCookieView({
+        id: accountId || "default",
+        label: accountId || "Default",
+        enabled: accountActive() !== false,
+        removed: false,
+        onboarding: onboarding.status(),
+        ops: ops(),
+      });
+    renewCookie = async ({ cookie, mode = "preserve", resume = true, boundVmId = null } = {}) => {
+      if (!ready) throw fault("STARTING");
+      if (!["preserve", "approve", "observe"].includes(mode) || typeof resume !== "boolean") {
+        throw fault("BAD_REQUEST");
+      }
+      normalizeCookie(cookie);
+      if (storageFailed || engine.stopping || session.failed) throw fault("STATE_WRITE_FAILED");
+      const targetVmId = boundVmId || onboarding.status().activeVM?.id;
+      if (!targetVmId) throw fault("EXPLICIT_VM_REQUIRED");
+      const previousMode = config.mode;
+      const targetMode = mode === "preserve" ? previousMode : mode;
+      if (!store.state.paused) await dispatch("pause");
+      for (let i = 0; i < 60 && (gate.busy || engine.busy); i++) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      let switchedToObserve = false;
+      try {
+        if (config.mode !== "observe") {
+          await dispatch("observe");
+          switchedToObserve = true;
+        }
+        if (store.state.login.terminal || store.state.login.otpIntent) {
+          await dispatch("reset-login-breaker");
+        }
+        await onboarding.save(cookie);
+        const checked = await onboarding.check();
+        if (checked.connection !== "connected") throw fault("COOKIE_CHECK_FAILED");
+        if (!checked.candidates.some((v) => v.id === targetVmId)) throw fault("VM_NOT_DISCOVERED");
+        await onboarding.select(targetVmId, checked.revision);
+        const verified = await onboarding.check();
+        if (!verified.vmChecked) throw fault("CHECK_SELECTED_VM_REQUIRED");
+        await onboarding.finish();
+        switchedToObserve = false;
+      } catch (err) {
+        if (switchedToObserve && previousMode === "approve" && store.state.paused && !storageFailed && !engine.stopping) {
+          try { await dispatch("approve"); } catch {}
+        }
+        throw err;
+      }
+      try { monitor(); } catch {}
+      if (targetMode === "approve") await dispatch("approve");
+      let resumed = false;
+      let resumeBlockedReason = null;
+      if (resume) {
+        try {
+          await dispatch("resume");
+          resumed = true;
+        } catch (e) {
+          if (e?.code === "GLOBAL_PAUSED") resumeBlockedReason = "GLOBAL_PAUSED";
+          else throw e;
+        }
+      }
+      return {
+        ok: true,
+        renewed: true,
+        resumed,
+        ...(resumeBlockedReason ? { resumeBlockedReason } : {}),
+        previousMode,
+        mode: config.mode,
+        checkedAt: clock(),
+        account: cookieStatus(),
+      };
+    };
+    const singleAgent = {
+      cookieStatus: () => ({ ok: true, checkedAt: clock(), account: cookieStatus() }),
+      cookieCheck: async () => {
+        await dispatch("check");
+        return { ok: true, checkedAt: clock(), account: cookieStatus() };
+      },
+      renewCookie: (input) => renewCookie(input),
+    };
     if (admin)
-      adminServer = await createAdmin({ ...admin, controller: onboarding, operations: {snapshot:ops, control:async action => { await dispatch(action); return ops(); }} });
+      adminServer = await createAdmin({ ...admin, controller: onboarding, operations: {snapshot:ops, control:async action => { await dispatch(action); return ops(); }}, agent: singleAgent });
     const beat = () =>
       atomicJSON(path.join(dataDir, "heartbeat.json"), {
         heartbeat: Date.now(),
@@ -486,6 +576,8 @@ async function startService({
     onboarding,
     latchPause,
     refreshPushState,
+    cookieStatus,
+    renewCookie,
     admin: adminServer,
     async stop() {
       if (stopped) return;

@@ -1,6 +1,6 @@
 {
   "name": "muse-approval-guard",
-  "version": "0.7.7",
+  "version": "0.7.8",
   "private": true,
   "description": "Fail-closed standalone Muse approval service",
   "type": "commonjs",
@@ -11,6 +11,7 @@
     "test": "node --test --test-timeout=20000 --test-concurrency=1 test/*.test.cjs",
     "fixture:ui": "node test/fixtures/onboarding-browser.cjs",
     "admin:provision": "node scripts/provision-admin.cjs",
+    "agent:provision": "node scripts/provision-agent-token.cjs",
     "start": "node src/main.cjs"
   },
   "dependencies": {

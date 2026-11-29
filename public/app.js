@@ -241,22 +241,29 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     }
     if ($("account-push-row")) $("account-push-row").hidden = !multi;
 
+    const cookieOnly = ops?.notifications?.pushPolicy === "cookie_once";
     const overviewBadge = $("push-mode-badge");
     if (overviewBadge) {
-      overviewBadge.textContent = effectiveOn ? "自动推送开启" : "仅后台记录（已静音）";
+      overviewBadge.textContent = effectiveOn
+        ? (cookieOnly ? "仅 Cookie 过期推送" : "自动推送开启")
+        : "仅后台记录（已静音）";
       setClass(overviewBadge, "badge-ok", effectiveOn);
       setClass(overviewBadge, "badge-warn", !effectiveOn);
     }
     const recordsBadge = $("records-push-badge");
     if (recordsBadge) {
-      recordsBadge.textContent = effectiveOn ? "Telegram 推送已开启" : "仅后台记录（推送已关闭）";
+      recordsBadge.textContent = effectiveOn
+        ? (cookieOnly ? "仅 Cookie 过期推送（单次）" : "Telegram 推送已开启")
+        : "仅后台记录（推送已关闭）";
       setClass(recordsBadge, "badge-ok", effectiveOn);
       setClass(recordsBadge, "badge-warn", !effectiveOn);
     }
     if ($("push-toggle-caption")) {
       $("push-toggle-caption").textContent = effectiveOn
-        ? "关闭后异常仅在后台「记录与告警」中留存，不再发消息打扰"
-        : (!gOn ? "全局 Telegram 自动推送已关闭；异常与恢复仅在后台留存供随时查看" : "当前账号独立推送已关闭；异常与恢复仅在后台留存");
+        ? (cookieOnly
+          ? "仅已启用账号的 Cookie 过期时推送 1 次（不重复轰炸）；其他异常仅在后台留存"
+          : "关闭后异常仅在后台「记录与告警」中留存，不再发消息打扰")
+        : (!gOn ? "全局 Telegram 自动推送已关闭；异常与恢复仅在后台留存供随时查看" : "当前账号推送已静默（独立关闭或账号已停用）；异常仅在后台留存");
     }
   }
 

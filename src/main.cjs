@@ -17,11 +17,13 @@ async function main() {
   );
   const dataDir = process.env.MUSE_DATA_DIR || "/app/data";
   const multi = process.env.MUSE_MULTI_ACCOUNT === "true" || fs.existsSync(path.join(dataDir, REGISTRY_FILE));
+  const pushPolicy = process.env.MUSE_NOTIFICATION_POLICY || "cookie_once";
   const service = await (multi ? startMultiService : startService)({
     dataDir,
     secretsDir: process.env.MUSE_SECRETS_DIR || "/app/secrets",
     config,
     admin: adminEnvironment(),
+    notificationOptions: { pushPolicy },
   });
   console.log(JSON.stringify({ event: "started", version: require("../package.json").version, mode: service.status().mode, multiAccount: multi }));
   let stopping = false;

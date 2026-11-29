@@ -99,12 +99,14 @@ class Notifications {
   #file; #config = null; #clock; #fetch; #state = empty(); #configError = null;
   #storageError = null; #clockError = null; #corrupt = false; #closed = false;
   #flight = null; #controller = null; #sending = null;
-  #accountId = null; #pushEnabled = true;
-  constructor({ dataDir, secretsDir, clock = Date.now, fetchImpl = globalThis.fetch, accountId } = {}) {
+  #accountId = null; #pushEnabled = true; #pushPolicy = "legacy";
+  constructor({ dataDir, secretsDir, clock = Date.now, fetchImpl = globalThis.fetch, accountId, pushPolicy = "legacy" } = {}) {
     if (accountId !== undefined) {
       if (typeof accountId !== 'string' || !/^(?:default|[a-f0-9]{32})$/.test(accountId) || accountId.includes('\n')) throw fault('CONFIG_INVALID');
       this.#accountId = accountId;
     }
+    if (pushPolicy !== "legacy" && pushPolicy !== "cookie_once") throw fault("CONFIG_INVALID");
+    this.#pushPolicy = pushPolicy;
     this.#clock = clock; this.#fetch = fetchImpl;
     if (secretsDir === undefined || secretsDir === null) return;
     try {
@@ -160,11 +162,26 @@ class Notifications {
       duration: Math.max(0, now - since), attempts: 0, nextAt: now, intentAt: null });
     return true;
   }
+  #allowsPush(code, kind, incident) {
+    if (!this.#pushEnabled) return false;
+    if (this.#pushPolicy === "cookie_once") {
+      return code === "AUTH_BLOCKED" && kind === "ALERT" && incident?.lastSentAt === null;
+    }
+    return true;
+  }
+  #outboxEventAllowed(e) {
+    if (e.id === this.#sending || e.kind === "TEST") return true;
+    if (!this.#pushEnabled) return false;
+    if (this.#pushPolicy === "cookie_once") {
+      return e.code === "AUTH_BLOCKED" && e.kind === "ALERT";
+    }
+    return true;
+  }
   setPushEnabled(enabled) {
     this.#pushEnabled = Boolean(enabled);
-    if (!this.#pushEnabled && !this.#corrupt && this.#file) {
+    if (!this.#corrupt && this.#file) {
       const s = structuredClone(this.#state);
-      const filtered = s.outbox.filter(e => e.id === this.#sending || e.kind === "TEST");
+      const filtered = s.outbox.filter(e => this.#outboxEventAllowed(e));
       if (filtered.length !== s.outbox.length) {
         s.outbox = filtered;
         this.#commit(s);
@@ -174,13 +191,14 @@ class Notifications {
   get pushEnabled() {
     return this.#pushEnabled;
   }
+  get pushPolicy() {
+    return this.#pushPolicy;
+  }
   observe(snapshot) {
     if (!this.#config || this.#closed || this.#corrupt) return this.status();
     const now = this.#now(); if (now === null) return this.status();
     const p = project(snapshot), s = structuredClone(this.#state);
-    if (!this.#pushEnabled) {
-      s.outbox = s.outbox.filter(e => e.id === this.#sending || e.kind === "TEST");
-    }
+    s.outbox = s.outbox.filter(e => this.#outboxEventAllowed(e));
     const old = t => t !== null && t <= now && now - t > GRACE;
     const auth = AUTH.has(p.reason) || p.loginTerminal === "LOGIN_TERMINAL";
     const rate = RATE.has(p.reason) || p.loginTerminal === "RATE_LIMITED";
@@ -210,11 +228,13 @@ class Notifications {
           s.outbox = s.outbox.filter(e => e.code !== code || e.kind !== "RECOVERY" || e.id === this.#sending);
           incident = s.active[code] = { since: now, lastSentAt: null, lastQueuedAt: null };
         }
+        const kind = incident.lastSentAt === null ? "ALERT" : "REMINDER";
         const last = s.cooldowns[code];
-        if (this.#pushEnabled && (last === undefined || now - last >= (LEVELS[code] === 1 ? ORDINARY_COOLDOWN : HOUR)) &&
+        const cooldownOk = last === undefined || now - last >= (LEVELS[code] === 1 ? ORDINARY_COOLDOWN : HOUR);
+        if (this.#allowsPush(code, kind, incident) && cooldownOk &&
           !s.outbox.some(e => e.code === code && e.kind !== "RECOVERY")) {
           const amount = code === "UNCERTAIN_OLD" ? p.uncertain : code === "CAPACITY_WARNING" ? p.submissionCount : 0;
-          if (this.#enqueue(s, code, incident.lastSentAt === null ? "ALERT" : "REMINDER", incident.since, now, amount)) {
+          if (this.#enqueue(s, code, kind, incident.since, now, amount)) {
             incident.lastQueuedAt = now; s.cooldowns[code] = now;
           }
         }
@@ -222,9 +242,12 @@ class Notifications {
         const attempted = s.outbox.some(e => e.code === code && e.since === incident.since && e.attempts > 0 && e.kind !== "RECOVERY");
         s.outbox = s.outbox.filter(e => e.code !== code || e.kind === "RECOVERY" || e.id === this.#sending);
         // Ordinary clears (including pause) are silent, not evidence of a healthy connection.
-        if (this.#pushEnabled && LEVELS[code] !== 1 && (incident.lastSentAt !== null || attempted) && !s.outbox.some(e => e.code === code && e.kind === "RECOVERY"))
+        if (this.#allowsPush(code, "RECOVERY", incident) && LEVELS[code] !== 1 && (incident.lastSentAt !== null || attempted) && !s.outbox.some(e => e.code === code && e.kind === "RECOVERY"))
           this.#enqueue(s, code, "RECOVERY", incident.since, now);
         delete s.active[code];
+        if (this.#pushPolicy === "cookie_once" && code === "AUTH_BLOCKED") {
+          delete s.cooldowns[code];
+        }
       }
     }
     if (this.#storageError || JSON.stringify(s) !== JSON.stringify(this.#state)) this.#commit(s);
@@ -263,9 +286,9 @@ class Notifications {
   async #flushOne() {
     const now = this.#now(); if (now === null) return this.status();
     const s = structuredClone(this.#state);
-    // Retire v1 ordinary recoveries, including retry intents, before selecting a send.
+    // Retire v1 ordinary recoveries and disallowed events, including retry intents, before selecting a send.
     // The existing commit below must persist this removal before any request leaves.
-    s.outbox = s.outbox.filter(e => (e.kind !== "RECOVERY" || LEVELS[e.code] !== 1) && (this.#pushEnabled || e.kind === "TEST"));
+    s.outbox = s.outbox.filter(e => (e.kind !== "RECOVERY" || LEVELS[e.code] !== 1) && this.#outboxEventAllowed(e));
     // A crash after the final intent must not grant unbounded additional attempts.
     if (s.outbox.some(e => e.attempts >= MAX_ATTEMPTS)) s.lastError = "DELIVERY_FAILED";
     s.outbox = s.outbox.filter(e => e.attempts < MAX_ATTEMPTS);

@@ -67,6 +67,7 @@ function snapshot({config, store, engine, gate, session, archiveMetrics, archive
       pushEnabled: pushMeta ? pushMeta.effective : notifications.pushEnabled !== false,
       accountPushEnabled: pushMeta ? pushMeta.account : notifications.pushEnabled !== false,
       globalPushEnabled: pushMeta ? pushMeta.global : notifications.pushEnabled !== false,
+      pushPolicy: pushMeta?.policy || notifications.pushPolicy || "legacy",
       history: alertHistory,
     }, pending, history};
 }

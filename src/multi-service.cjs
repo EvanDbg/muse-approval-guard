@@ -9,10 +9,11 @@ const { Store, Cookies, atomicJSON, readJSON, fault } = require("./state.cjs");
 const { Archive } = require("./archive.cjs");
 const { Controls } = require("./operations.cjs");
 const { Session } = require("./session.cjs");
-const { Onboarding, Exclusive } = require("./onboarding.cjs");
+const { Onboarding, Exclusive, normalizeCookie } = require("./onboarding.cjs");
 const { parseConfig } = require("./config.cjs");
 const { createAdmin } = require("./admin.cjs");
 const { NotificationPrefs } = require("./alert-log.cjs");
+const { buildAccountCookieView } = require("./agent-api.cjs");
 const REGISTRY_FILE = "registry.json",
   LIMIT = 32;
 const LEGACY_FILES = Object.freeze([
@@ -586,6 +587,7 @@ async function startMultiService(options) {
             ? { removed: false, enabled: true }
             : { enabled: action === "enable" },
         );
+        children.get(id)?.refreshPushState?.();
         return;
       }
       guard(id, action);
@@ -620,6 +622,73 @@ async function startMultiService(options) {
       if (c && !c.status().paused) throw fault("PAUSE_REQUIRED");
       c?.latchPause();
       update(id, { removed: true, enabled: false });
+      c?.refreshPushState?.();
+    },
+  };
+  function accountCookieView(a) {
+    return buildAccountCookieView({
+      id: a.id,
+      label: a.label,
+      enabled: a.enabled,
+      removed: a.removed,
+      onboarding: children.get(a.id)?.onboarding.status() || blockedOnboarding(),
+      ops: children.get(a.id)?.ops() || blockedSnapshot(),
+    });
+  }
+  const agentApi = {
+    listAccounts() {
+      if (!ready) throw fault("STARTING");
+      return {
+        ok: true,
+        multiAccount: true,
+        globalPaused: registry.globalPaused,
+        storageBlocked,
+        checkedAt: Date.now(),
+        accounts: registry.accounts.map((a) => accountCookieView(a)),
+      };
+    },
+    cookieStatus(id) {
+      if (!ready) throw fault("STARTING");
+      const a = account(id);
+      return {
+        ok: true,
+        globalPaused: registry.globalPaused,
+        storageBlocked,
+        checkedAt: Date.now(),
+        account: accountCookieView(a),
+      };
+    },
+    async cookieCheck(id) {
+      if (!ready) throw fault("STARTING");
+      guard(id, "check");
+      await child(id).control("check");
+      return agentApi.cookieStatus(id);
+    },
+    async renewCookie(id, { cookie, mode = "preserve", resume = true, enableIfDisabled = false } = {}) {
+      if (!ready) throw fault("STARTING");
+      if (!["preserve", "approve", "observe"].includes(mode) || typeof resume !== "boolean" || typeof enableIfDisabled !== "boolean") {
+        throw fault("BAD_REQUEST");
+      }
+      normalizeCookie(cookie);
+      writable();
+      const a = account(id);
+      if (a.removed) throw fault("ACCOUNT_REMOVED");
+      if (!a.enabled && !enableIfDisabled) throw fault("ACCOUNT_DISABLED");
+      const c = child(id);
+      const boundVmId = a.boundVmId || c.onboarding.status().activeVM?.id;
+      if (!boundVmId) throw fault("EXPLICIT_VM_REQUIRED");
+      if (!a.enabled && enableIfDisabled) {
+        await manager.control(id, "enable");
+      }
+      const res = await c.renewCookie({ cookie, mode, resume, boundVmId });
+      const latest = account(id);
+      return {
+        ...res,
+        globalPaused: registry.globalPaused,
+        storageBlocked,
+        checkedAt: Date.now(),
+        account: accountCookieView(latest),
+      };
     },
   };
   const facade = {
@@ -648,6 +717,10 @@ async function startMultiService(options) {
         notificationSecretsDir: options.notificationSecretsDir ?? secretsDir,
         notificationPrefs: notifPrefs,
         accountId: a.id,
+        accountActive: () => {
+          const cur = registry.accounts.find((x) => x.id === a.id);
+          return Boolean(cur && cur.enabled && !cur.removed);
+        },
         config: namespaceConfig(dir, config, a.id),
         admin: null,
         startPaused: fresh || registry.globalPaused || !a.enabled || a.removed,
@@ -829,6 +902,7 @@ async function startMultiService(options) {
         controller: facade,
         operations: { snapshot, control },
         accounts: manager,
+        agent: agentApi,
       });
     const beat = () =>
       atomicJSON(path.join(dataDir, "heartbeat.json"), {

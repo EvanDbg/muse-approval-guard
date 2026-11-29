@@ -336,8 +336,8 @@
 
                     <div class="setting-row compact-setting-row">
                       <div class="setting-info">
-                        <span class="setting-label">自动推送告警到 Telegram</span>
-                        <span id="push-toggle-caption" class="setting-desc">关闭后异常仅在后台「记录与告警」中留存，不再发消息打扰</span>
+                        <span class="setting-label">Cookie 过期时推送到 Telegram</span>
+                        <span id="push-toggle-caption" class="setting-desc">仅已启用账号的 Cookie 过期时推送 1 次；其他异常仅在后台留存</span>
                       </div>
                       <button id="global-push-toggle" class="apple-switch is-on" role="switch" aria-checked="true" aria-label="切换全局 Telegram 自动推送" type="button">
                         <span class="apple-switch-thumb" aria-hidden="true"></span>
@@ -408,8 +408,8 @@
                   <div class="settings-rows">
                     <div id="records-global-push-row" class="setting-row compact-setting-row">
                       <div class="setting-info">
-                        <span class="setting-label">全局 Telegram 自动推送总开关</span>
-                        <span class="setting-desc">关闭后全部账号的异常与恢复均只在此处后台展示，不推送到 Telegram</span>
+                        <span class="setting-label">全局 Cookie 过期推送总开关</span>
+                        <span class="setting-desc">开启时仅已启用账号 Cookie 过期推送 1 次；关闭后全部告警仅在此处后台展示</span>
                       </div>
                       <button id="records-global-push-toggle" class="apple-switch is-on" role="switch" aria-checked="true" aria-label="切换全局推送总开关" type="button">
                         <span class="apple-switch-thumb" aria-hidden="true"></span>
@@ -419,7 +419,7 @@
                     <div id="account-push-row" class="setting-row compact-setting-row" hidden>
                       <div class="setting-info">
                         <span class="setting-label">当前账号独立推送开关</span>
-                        <span class="setting-desc">在全局开启的前提下，可单独静默或开启此账号的 Telegram 推送</span>
+                        <span class="setting-desc">在全局开启且账号已启用时，仅该账号 Cookie 过期推送 1 次（停用账号不推送）</span>
                       </div>
                       <button id="account-push-toggle" class="apple-switch is-on" role="switch" aria-checked="true" aria-label="切换当前账号推送开关" type="button">
                         <span class="apple-switch-thumb" aria-hidden="true"></span>

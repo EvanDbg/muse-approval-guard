@@ -4,6 +4,7 @@ const http = require("node:http"),
   path = require("node:path");
 const { AdminAuth, AdminSessionStore } = require("./admin-auth.cjs");
 const { AdminPassword } = require("./admin-password.cjs");
+const { AgentAuth, loadTokenFile } = require("./agent-auth.cjs");
 const { fault, readJSON } = require("./state.cjs");
 const COOKIE = "__Host-muse_admin";
 const securityHeaders = {
@@ -70,6 +71,7 @@ function adminEnvironment(env = process.env) {
     authFile: env.MUSE_ADMIN_AUTH_FILE ||
       path.join(env.MUSE_SECRETS_DIR || "/app/secrets", "admin-auth.json"),
     ...(env.MUSE_ADMIN_SESSIONS_FILE ? { sessionsFile: env.MUSE_ADMIN_SESSIONS_FILE } : {}),
+    ...(env.MUSE_AGENT_TOKEN_FILE ? { agentTokenFile: env.MUSE_AGENT_TOKEN_FILE } : {}),
     auth: readJSON(
       env.MUSE_ADMIN_AUTH_FILE ||
         path.join(env.MUSE_SECRETS_DIR || "/app/secrets", "admin-auth.json"),
@@ -142,6 +144,9 @@ async function createAdmin({
   auth: material,
   authFile,
   sessionsFile,
+  agentAuth,
+  agentTokenFile,
+  agent,
   controller,
   operations,
   accounts,
@@ -152,6 +157,8 @@ async function createAdmin({
   const configured = validatedOrigins(origin, origins);
   const limiter = { inflight: 0 };
   const sessionStore = sessionsFile ? new AdminSessionStore(sessionsFile) : null;
+  const resolvedAgentMaterial = agentAuth || (agentTokenFile ? loadTokenFile(agentTokenFile) : null);
+  const agentVerifier = resolvedAgentMaterial ? new AgentAuth(resolvedAgentMaterial, { clock }) : null;
   const authorities = new Map(configured.map(url => [url.host, {
     origin: url.origin,
     auth: new AdminAuth(material, { clock, sessionTtlMs, limiter,
@@ -222,6 +229,69 @@ async function createAdmin({
             "Content-Type": asset.type,
           });
           res.end(asset.content);
+          return;
+        }
+        if (req.url.startsWith("/api/agent/")) {
+          if (!agentVerifier || !agent) {
+            send(404, { error: "NOT_FOUND" });
+            return;
+          }
+          agentVerifier.verify(req.headers.authorization, req.socket.remoteAddress || "unknown");
+          if (req.method === "GET") {
+            if (req.url === "/api/agent/accounts" && agent.listAccounts) {
+              agentVerifier.budget("read");
+              send(200, agent.listAccounts());
+              return;
+            }
+            if (req.url === "/api/agent/cookie-status" && !agent.listAccounts && agent.cookieStatus) {
+              agentVerifier.budget("read");
+              send(200, agent.cookieStatus());
+              return;
+            }
+            const statusMatch = agent.listAccounts && /^\/api\/agent\/accounts\/(default|[a-f0-9]{32})\/cookie-status$/.exec(req.url);
+            if (statusMatch && agent.cookieStatus) {
+              agentVerifier.budget("read");
+              send(200, agent.cookieStatus(statusMatch[1]));
+              return;
+            }
+            send(404, { error: "NOT_FOUND" });
+            return;
+          }
+          if (req.method !== "POST") {
+            send(404, { error: "NOT_FOUND" });
+            return;
+          }
+          const multiPost = agent.listAccounts && /^\/api\/agent\/accounts\/(default|[a-f0-9]{32})\/(cookie-check|cookie-renew)$/.exec(req.url);
+          const singlePost = !agent.listAccounts && /^\/api\/agent\/(cookie-check|cookie-renew)$/.exec(req.url);
+          if (!multiPost && !singlePost) {
+            send(404, { error: "NOT_FOUND" });
+            return;
+          }
+          if (
+            !/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(req.headers["content-type"] || "") ||
+            req.headers["content-encoding"]
+          ) {
+            throw fault("CONTENT_TYPE");
+          }
+          const input = await body(req, bodyTimeoutMs);
+          agentVerifier.budget("write");
+          const actionKind = multiPost ? multiPost[2] : singlePost[1];
+          const targetId = multiPost ? multiPost[1] : null;
+          if (actionKind === "cookie-check") {
+            shape(input, []);
+            const out = targetId ? await agent.cookieCheck(targetId) : await agent.cookieCheck();
+            send(200, out);
+            return;
+          }
+          shape(input, ["cookie", "mode", "resume", "enableIfDisabled"]);
+          if (typeof input.cookie !== "string") throw fault("BAD_REQUEST");
+          if (input.mode !== undefined && typeof input.mode !== "string") throw fault("BAD_REQUEST");
+          if (input.resume !== undefined && typeof input.resume !== "boolean") throw fault("BAD_REQUEST");
+          if (input.enableIfDisabled !== undefined && typeof input.enableIfDisabled !== "boolean") throw fault("BAD_REQUEST");
+          const out = targetId
+            ? await agent.renewCookie(targetId, input)
+            : await agent.renewCookie(input);
+          send(200, out);
           return;
         }
         const id = sessionId(req),
@@ -405,6 +475,8 @@ async function createAdmin({
           NO_SESSION: 409,
           OBSERVE_PAUSE_REQUIRED: 409,
           CHECK_SELECTED_VM_REQUIRED: 409,
+          COOKIE_CHECK_FAILED: 409,
+          AGENT_AUTH_INVALID: 503,
           STOPPING: 503,
           PAUSE_REQUIRED: 409,
           LOGIN_TERMINAL: 409,
