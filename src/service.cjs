@@ -609,6 +609,15 @@ async function startService({
         try {
           await effectiveLogin(cred, captureJar, new LoginGuard(store, clock), undefined, config.timeoutMs);
         } catch (loginErr) {
+          console.error(JSON.stringify({
+            event: "credentials_login_failed",
+            accountId: accountId || "default",
+            code: loginErr?.code || "LOGIN_FAILED",
+            step: loginErr?.loginStep || null,
+            httpStatus: loginErr?.httpStatus || null,
+            problemType: loginErr?.problemType || null,
+            registrationState: loginErr?.registrationState || null,
+          }));
           if (useSaved) accountCreds.recordFailure(loginErr?.code || "LOGIN_FAILED");
           throw loginErr;
         }

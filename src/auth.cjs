@@ -22,6 +22,12 @@ class LoginGuard {
     this.store.state.login.otpIntent = true;
     this.store.save();
   }
+  clearOtpIntent() {
+    if (this.store.state.login.otpIntent) {
+      this.store.state.login.otpIntent = false;
+      this.store.save();
+    }
+  }
   stop(reason) {
     this.store.state.login.terminal = reason;
     this.store.save();
@@ -86,13 +92,16 @@ async function login(
   if (!credentialsValid(cred)) throw fault("NO_CREDENTIALS");
   guard.begin();
   const jar = new Map();
+  let currentStep = "restart";
   async function call(step, body, csrf) {
+    currentStep = step;
     const r = await request(
       "https://muse.ai/api/auth/native/" + step,
       {
         method: "POST",
         headers: {
           ...headers,
+          Accept: "*/*",
           "User-Agent": LOGIN_UA,
           Referer: "https://muse.ai/login",
           ...(jar.size
@@ -104,22 +113,24 @@ async function login(
       },
       timeout,
     );
-    for (const s of r.cookies) {
+    for (const s of r.cookies || []) {
       const m = /^([A-Za-z0-9_-]+)=([^;]*)/.exec(s);
       if (m && !/[\r\n]/.test(m[2])) {
-        if (/expires=Thu,\s*01\s+Jan\s+1970/i.test(s)) jar.delete(m[1]);
+        if (/max-age=0|expires=Thu,\s*01\s+Jan\s+1970/i.test(s) || !m[2]) jar.delete(m[1]);
         else jar.set(m[1], m[2]);
       }
     }
-    const code = r.json?.code || r.json?.error?.code;
-    if (["no_match", "NO_MATCH"].includes(code)) throw fault("NO_MATCH");
+    const code = r.json?.code || r.json?.error?.code || r.json?.type;
+    if (["no_match", "NO_MATCH", "invalidPassword"].includes(code)) throw fault("NO_MATCH");
     if (
       r.json?.captcha_required ||
-      ["captcha_required", "CAPTCHA_REQUIRED"].includes(code)
+      ["captcha_required", "CAPTCHA_REQUIRED", "checkpointRequired"].includes(code)
     )
       throw fault("CAPTCHA");
     return r;
   }
+  const hasSessionCookie = (r) =>
+    Array.isArray(r?.cookies) && r.cookies.some((c) => /^hatch_sess=[^;]/.test(c));
   try {
     const r = await call("restart", {}),
       csrf = r.json?.csrf_token,
@@ -128,30 +139,95 @@ async function login(
       throw fault("LOGIN_SCHEMA");
     // Commit before sending: timeout/crash must never trigger repeated OTP mail.
     guard.beforeOtp();
-    const otp = await call("send-otp", { contact_point: cred.email }, csrf);
+    let otp;
+    try {
+      otp = await call("send-otp", { contact_point: cred.email }, csrf);
+    } catch (otpErr) {
+      // Clear otpIntent only when Muse returned a definite HTTP status (not timeout/network).
+      if (otpErr?.httpStatus) guard.clearOtpIntent();
+      throw otpErr;
+    }
+    // send-otp returned a definite response; OTP delivery is no longer ambiguous.
+    guard.clearOtpIntent();
     if (![200, 201].includes(otp.status)) throw fault("LOGIN_SCHEMA");
+    if (otp.json?.password_login_available === false) {
+      const err = fault("PASSWORD_LOGIN_UNAVAILABLE");
+      err.registrationState = typeof otp.json?.registration_state === "string" ? otp.json.registration_state : null;
+      throw err;
+    }
     const blob = await buildBlob(
       cred.password,
       pe.public_key,
       pe.key_id,
       Math.floor(Date.now() / 1000),
     );
-    const cp = await call("confirm-password", { password: blob }, csrf);
+    let finalRes = await call(
+      "confirm-password",
+      { password: blob, security_key_related_origins: false },
+      csrf,
+    );
     if (
-      cp.status !== 200 ||
-      !cp.cookies.some((c) => /^hatch_sess=[^;]/.test(c))
-    )
+      finalRes.status === 200 &&
+      !hasSessionCookie(finalRes) &&
+      finalRes.json?.registration_state === "account_selection_required"
+    ) {
+      const activeAccounts = Array.isArray(finalRes.json?.accounts)
+        ? finalRes.json.accounts.filter(
+            (a) =>
+              a &&
+              typeof a.account_id === "string" &&
+              a.account_id &&
+              a.account_status !== "deactivated" &&
+              a.account_status !== "scheduled_for_deletion",
+          )
+        : [];
+      if (activeAccounts.length === 1) {
+        finalRes = await call(
+          "select-account",
+          { account_id: activeAccounts[0].account_id, security_key_related_origins: false },
+          csrf,
+        );
+      } else {
+        const err = fault("ACCOUNT_SELECTION_REQUIRED");
+        err.registrationState = "account_selection_required";
+        throw err;
+      }
+    }
+    if (finalRes.status === 200 && !hasSessionCookie(finalRes)) {
+      const regState = typeof finalRes.json?.registration_state === "string" ? finalRes.json.registration_state : null;
+      if (regState === "two_factor_required") {
+        const err = fault("TWO_FACTOR_REQUIRED");
+        err.registrationState = regState;
+        throw err;
+      }
+      if (regState === "completion_required") {
+        const err = fault("COMPLETION_REQUIRED");
+        err.registrationState = regState;
+        throw err;
+      }
+      if (typeof finalRes.json?.checkpoint_url === "string" && finalRes.json.checkpoint_url) {
+        const err = fault("CAPTCHA");
+        err.registrationState = regState || "checkpoint";
+        throw err;
+      }
+      const err = fault("LOGIN_NO_SESSION");
+      if (regState) err.registrationState = regState;
+      throw err;
+    }
+    if (finalRes.status !== 200 || !hasSessionCookie(finalRes))
       throw fault("LOGIN_NO_SESSION");
-    cookies.rotate(cp.cookies);
+    cookies.rotate(finalRes.cookies);
     guard.success();
   } catch (e) {
+    const err = e?.code ? e : fault("LOGIN_FAILED");
+    if (!err.loginStep) err.loginStep = currentStep;
     if (
       ["NO_MATCH", "CAPTCHA", "RATE_LIMIT", "HTTP_401", "HTTP_403"].includes(
-        e.code,
+        err.code,
       )
     )
-      guard.stop(e.code);
-    throw e.code ? e : fault("LOGIN_FAILED");
+      guard.stop(err.code);
+    throw err;
   }
 }
 

@@ -1,7 +1,7 @@
 name: muse-approval-guard
 services:
   guardian:
-    image: muse-approval-guard:0.8.0
+    image: muse-approval-guard:0.8.1
     build:
       context: .
       target: runtime

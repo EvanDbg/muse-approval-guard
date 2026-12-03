@@ -66,22 +66,40 @@ async function httpJSON(url, options = {}, ms = 15000, fetchImpl = fetch) {
         if (res.ok) throw fault("HTTP_SCHEMA");
       }
       if (!res.ok) {
+        const problemType =
+          typeof json?.type === "string" && /^[A-Za-z0-9_.-]{1,80}$/.test(json.type)
+            ? json.type
+            : null;
         const code =
           json?.code ||
           json?.error?.code ||
-          (typeof json?.error === "string" ? json.error : null);
+          (typeof json?.error === "string" ? json.error : null) ||
+          problemType;
         const known = {
           hatch_vm_auth_no_match: "NO_MATCH",
           no_match: "NO_MATCH",
           NO_MATCH: "NO_MATCH",
+          invalidPassword: "NO_MATCH",
           captcha_required: "CAPTCHA",
           CAPTCHA_REQUIRED: "CAPTCHA",
+          checkpointRequired: "CAPTCHA",
+          tooManyAttempts: "RATE_LIMIT",
+          regionNotSupported: "REGION_NOT_SUPPORTED",
+          additionalVerificationRequired: "TWO_FACTOR_REQUIRED",
+          twoFactorMethodUnsupported: "TWO_FACTOR_REQUIRED",
+          accountSelectionRequired: "ACCOUNT_SELECTION_REQUIRED",
+          authFlowExpired: "AUTH_FLOW_EXPIRED",
+          pendingConfirmation: "PENDING_CONFIRMATION",
+          otpSendFailed: "OTP_SEND_FAILED",
         };
-        throw fault(
+        const err = fault(
           res.status === 429
             ? "RATE_LIMIT"
             : known[code] || "HTTP_" + res.status,
         );
+        err.httpStatus = res.status;
+        if (problemType) err.problemType = problemType;
+        throw err;
       }
       return {
         status: res.status,

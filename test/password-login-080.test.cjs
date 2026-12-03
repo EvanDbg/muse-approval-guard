@@ -522,3 +522,97 @@ test("080 UI password login wipes inputs, handles 401 NO_MATCH without logout, s
   assert.equal(calls.at(-1).body.action, "auto_relogin_off");
   assert.equal(doc.getElementById("auto-relogin-toggle").attributes["aria-checked"], "false");
 });
+
+test("081 login deletes Max-Age=0 cookies, handles single-account select-account, maps 2FA/password_login_available, and clears otpIntent on definite responses", async (t) => {
+  const { login } = require("../src/auth.cjs");
+  const sodium = require("sodium-native");
+  const pk = Buffer.alloc(32);
+  const sk = Buffer.alloc(32);
+  sodium.crypto_box_keypair(pk, sk);
+  const pkHex = pk.toString("hex");
+
+  // 1. Max-Age=0 cookies stripped + single active account auto select-account succeeds
+  const dir1 = makeDir("m81a-");
+  t.after(() => fs.rmSync(dir1, { recursive: true, force: true }));
+  const store1 = new Store(dir1);
+  const jar1 = new Cookies(dir1);
+  const seenCookieHeaders = [];
+  const req1 = async (url, opts) => {
+    seenCookieHeaders.push(opts.headers.Cookie || "");
+    if (url.endsWith("/restart")) {
+      return {
+        status: 201,
+        json: { csrf_token: "csrf-1", password_encryption: { public_key: pkHex, key_id: 26 } },
+        cookies: [
+          "hatch_native_auth_provider_sso=; Max-Age=0; Path=/",
+          "hatch_native_auth_csrf=tok1; Max-Age=600; Path=/",
+          "hatch_native_auth_state=st1; Max-Age=600; Path=/",
+        ],
+      };
+    }
+    if (url.endsWith("/send-otp")) {
+      return { status: 201, json: { registration_state: "otp_sent", password_login_available: true }, cookies: [] };
+    }
+    if (url.endsWith("/confirm-password")) {
+      return {
+        status: 200,
+        json: {
+          registration_state: "account_selection_required",
+          accounts: [
+            { account_id: "acc-active-1", account_status: "active" },
+            { account_id: "acc-old-2", account_status: "deactivated" },
+          ],
+        },
+        cookies: [],
+      };
+    }
+    if (url.endsWith("/select-account")) {
+      assert.equal(JSON.parse(opts.body).account_id, "acc-active-1");
+      return {
+        status: 200,
+        json: { redirect_to: "/" },
+        cookies: ["hatch_sess=sess-after-select; Path=/; HttpOnly; Secure"],
+      };
+    }
+    throw new Error("unexpected " + url);
+  };
+  await login({ email: "u@example.com", password: "secret" }, jar1, new LoginGuard(store1), req1);
+  assert.equal(jar1.header(), "hatch_sess=sess-after-select");
+  assert.equal(seenCookieHeaders[1].includes("provider_sso"), false);
+  assert.equal(store1.state.login.otpIntent, false);
+
+  // 2. two_factor_required returns TWO_FACTOR_REQUIRED and clears otpIntent (no false LOGIN_OTP_UNCERTAIN)
+  const dir2 = makeDir("m81b-");
+  t.after(() => fs.rmSync(dir2, { recursive: true, force: true }));
+  const store2 = new Store(dir2);
+  const req2 = async (url) => {
+    if (url.endsWith("/restart")) {
+      return { status: 201, json: { csrf_token: "c2", password_encryption: { public_key: pkHex, key_id: 26 } }, cookies: [] };
+    }
+    if (url.endsWith("/send-otp")) {
+      return { status: 201, json: { registration_state: "otp_sent", password_login_available: true }, cookies: [] };
+    }
+    return { status: 200, json: { registration_state: "two_factor_required" }, cookies: [] };
+  };
+  await assert.rejects(
+    () => login({ email: "u@example.com", password: "secret" }, new Cookies(dir2), new LoginGuard(store2), req2),
+    (err) => err.code === "TWO_FACTOR_REQUIRED"
+  );
+  assert.equal(store2.state.login.otpIntent, false);
+
+  // 3. password_login_available: false returns PASSWORD_LOGIN_UNAVAILABLE and clears otpIntent
+  const dir3 = makeDir("m81c-");
+  t.after(() => fs.rmSync(dir3, { recursive: true, force: true }));
+  const store3 = new Store(dir3);
+  const req3 = async (url) => {
+    if (url.endsWith("/restart")) {
+      return { status: 201, json: { csrf_token: "c3", password_encryption: { public_key: pkHex, key_id: 26 } }, cookies: [] };
+    }
+    return { status: 201, json: { registration_state: "otp_sent", password_login_available: false }, cookies: [] };
+  };
+  await assert.rejects(
+    () => login({ email: "u@example.com", password: "secret" }, new Cookies(dir3), new LoginGuard(store3), req3),
+    (err) => err.code === "PASSWORD_LOGIN_UNAVAILABLE"
+  );
+  assert.equal(store3.state.login.otpIntent, false);
+});

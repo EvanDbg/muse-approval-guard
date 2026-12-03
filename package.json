@@ -1,6 +1,6 @@
 {
   "name": "muse-approval-guard",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "private": true,
   "description": "Fail-closed standalone Muse approval service",
   "type": "commonjs",
