@@ -1495,6 +1495,58 @@ dd.mono-text {
   line-height: 1.5;
 }
 
+.auth-method-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 10px 0 12px;
+}
+
+.auth-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+}
+
+.auth-pane[hidden] {
+  display: none;
+}
+
+.saved-cred-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border-radius: 12px;
+  background: var(--fill-quaternary);
+  border: 0.5px solid var(--separator);
+}
+
+.saved-cred-bar[hidden] {
+  display: none;
+}
+
+.saved-cred-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.saved-cred-label {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.password-login-note {
+  margin: 8px 0 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
 .wizard-assistant {
   margin-bottom: 14px;
 }

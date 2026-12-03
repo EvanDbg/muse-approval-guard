@@ -170,7 +170,7 @@ async function createAdmin({
   }]));
   const password = new AdminPassword(authFile, authorities, limiter);
   const now = clock || Date.now;
-  const actions = ["pause", "resume", "observe", "approve", "policy_once", "policy_retry", "reset-login-breaker", "check", "archive", "test-notification", "notifications_on", "notifications_off", "clear-alert-history"];
+  const actions = ["pause", "resume", "observe", "approve", "policy_once", "policy_retry", "reset-login-breaker", "check", "archive", "test-notification", "notifications_on", "notifications_off", "clear-alert-history", "auto_relogin_on", "auto_relogin_off"];
   const accountActions = [...actions, "enable", "disable", "restore"];
   function controlBudget(scope, emergency) {
     scope.controlTimes = scope.controlTimes.filter(at => now() - at < 60000);
@@ -261,8 +261,8 @@ async function createAdmin({
             send(404, { error: "NOT_FOUND" });
             return;
           }
-          const multiPost = agent.listAccounts && /^\/api\/agent\/accounts\/(default|[a-f0-9]{32})\/(cookie-check|cookie-renew)$/.exec(req.url);
-          const singlePost = !agent.listAccounts && /^\/api\/agent\/(cookie-check|cookie-renew)$/.exec(req.url);
+          const multiPost = agent.listAccounts && /^\/api\/agent\/accounts\/(default|[a-f0-9]{32})\/(cookie-check|cookie-renew|password-relogin)$/.exec(req.url);
+          const singlePost = !agent.listAccounts && /^\/api\/agent\/(cookie-check|cookie-renew|password-relogin)$/.exec(req.url);
           if (!multiPost && !singlePost) {
             send(404, { error: "NOT_FOUND" });
             return;
@@ -280,6 +280,22 @@ async function createAdmin({
           if (actionKind === "cookie-check") {
             shape(input, []);
             const out = targetId ? await agent.cookieCheck(targetId) : await agent.cookieCheck();
+            send(200, out);
+            return;
+          }
+          if (actionKind === "password-relogin") {
+            shape(input, ["email", "password", "save", "autoRelogin", "useSaved", "mode", "resume", "enableIfDisabled"]);
+            if (input.email !== undefined && typeof input.email !== "string") throw fault("BAD_REQUEST");
+            if (input.password !== undefined && typeof input.password !== "string") throw fault("BAD_REQUEST");
+            if (input.save !== undefined && typeof input.save !== "boolean") throw fault("BAD_REQUEST");
+            if (input.autoRelogin !== undefined && typeof input.autoRelogin !== "boolean") throw fault("BAD_REQUEST");
+            if (input.useSaved !== undefined && typeof input.useSaved !== "boolean") throw fault("BAD_REQUEST");
+            if (input.mode !== undefined && typeof input.mode !== "string") throw fault("BAD_REQUEST");
+            if (input.resume !== undefined && typeof input.resume !== "boolean") throw fault("BAD_REQUEST");
+            if (input.enableIfDisabled !== undefined && typeof input.enableIfDisabled !== "boolean") throw fault("BAD_REQUEST");
+            const out = targetId
+              ? await agent.passwordRelogin(targetId, input)
+              : await agent.passwordRelogin(input);
             send(200, out);
             return;
           }
@@ -318,7 +334,7 @@ async function createAdmin({
           send(200, { ...controller.status(), csrfToken: session.csrf, passwordChangeAvailable: password.available }, slideCookie());
           return;
         }
-        const accountRoute = accounts && /^\/api\/accounts\/(default|[a-f0-9]{32})\/(session|check|select-vm|finish|label|control|remove)$/.exec(req.url);
+        const accountRoute = accounts && /^\/api\/accounts\/(default|[a-f0-9]{32})\/(session|check|select-vm|finish|label|control|remove|credentials-login|credentials-clear)$/.exec(req.url);
         const accountCreate = accounts && req.url === "/api/accounts";
         if (
           req.method !== "POST" ||
@@ -330,6 +346,8 @@ async function createAdmin({
             "/api/check",
             "/api/select-vm",
             "/api/finish",
+            "/api/credentials-login",
+            "/api/credentials-clear",
             "/api/ops/control",
           ].includes(req.url))
         ) {
@@ -404,6 +422,25 @@ async function createAdmin({
         if (accountCreate || accountRoute) {
           const accountId = accountRoute?.[1];
           const route = accountCreate ? "create" : accountRoute[2];
+          if (route === "credentials-login") {
+            shape(input, ["email", "password", "save", "autoRelogin", "useSaved"]);
+            if (input.email !== undefined && typeof input.email !== "string") throw fault("BAD_REQUEST");
+            if (input.password !== undefined && typeof input.password !== "string") throw fault("BAD_REQUEST");
+            if (input.save !== undefined && typeof input.save !== "boolean") throw fault("BAD_REQUEST");
+            if (input.autoRelogin !== undefined && typeof input.autoRelogin !== "boolean") throw fault("BAD_REQUEST");
+            if (input.useSaved !== undefined && typeof input.useSaved !== "boolean") throw fault("BAD_REQUEST");
+            controlBudget(scope, false);
+            const loginRes = await accounts.credentialsLogin(accountId, input);
+            send(200, { ok: true, autoBound: Boolean(loginRes?.autoBound), previousMode: loginRes?.previousMode || "observe", accounts: accounts.snapshot() });
+            return;
+          }
+          if (route === "credentials-clear") {
+            shape(input, []);
+            controlBudget(scope, false);
+            await accounts.credentialsClear(accountId);
+            send(200, { ok: true, accounts: accounts.snapshot() });
+            return;
+          }
           const fields = { create: ["label"], session: ["cookie"], check: [],
             "select-vm": ["vmId", "revision"], finish: [], label: ["label"],
             control: ["action"], remove: [] }[route];
@@ -451,6 +488,27 @@ async function createAdmin({
           shape(input, []);
           result = await controller.finish();
         }
+        if (req.url === "/api/credentials-login") {
+          shape(input, ["email", "password", "save", "autoRelogin", "useSaved"]);
+          if (input.email !== undefined && typeof input.email !== "string") throw fault("BAD_REQUEST");
+          if (input.password !== undefined && typeof input.password !== "string") throw fault("BAD_REQUEST");
+          if (input.save !== undefined && typeof input.save !== "boolean") throw fault("BAD_REQUEST");
+          if (input.autoRelogin !== undefined && typeof input.autoRelogin !== "boolean") throw fault("BAD_REQUEST");
+          if (input.useSaved !== undefined && typeof input.useSaved !== "boolean") throw fault("BAD_REQUEST");
+          if (typeof controller.credentialsLogin !== "function") throw fault("NOT_READY");
+          controlBudget(scope, false);
+          const loginRes = await controller.credentialsLogin(input);
+          send(200, { ok: true, autoBound: Boolean(loginRes?.autoBound), previousMode: loginRes?.previousMode || "observe", onboarding: loginRes.onboarding, ops: loginRes.ops });
+          return;
+        }
+        if (req.url === "/api/credentials-clear") {
+          shape(input, []);
+          if (typeof controller.credentialsClear !== "function") throw fault("NOT_READY");
+          controlBudget(scope, false);
+          const cleared = await controller.credentialsClear();
+          send(200, { ok: true, ops: cleared.ops });
+          return;
+        }
         send(200, { ...result, csrfToken: session.csrf });
       } catch (e) {
         const codes = {
@@ -476,6 +534,17 @@ async function createAdmin({
           OBSERVE_PAUSE_REQUIRED: 409,
           CHECK_SELECTED_VM_REQUIRED: 409,
           COOKIE_CHECK_FAILED: 409,
+          CREDENTIALS_INVALID: 400,
+          NO_CREDENTIALS: 409,
+          LOGIN_BREAKER: 409,
+          LOGIN_OTP_UNCERTAIN: 409,
+          NO_MATCH: 401,
+          CAPTCHA: 409,
+          LOGIN_SCHEMA: 502,
+          LOGIN_NO_SESSION: 502,
+          LOGIN_FAILED: 502,
+          HTTP_401: 401,
+          HTTP_403: 403,
           AGENT_AUTH_INVALID: 503,
           STOPPING: 503,
           PAUSE_REQUIRED: 409,

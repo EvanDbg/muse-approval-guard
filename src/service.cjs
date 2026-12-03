@@ -4,7 +4,7 @@ const net = require("node:net"),
   path = require("node:path");
 const { Store, Cookies, atomicJSON, fault, uncertainSince } = require("./state.cjs");
 const { Engine } = require("./engine.cjs");
-const { LoginGuard } = require("./auth.cjs");
+const { LoginGuard, login, credentialsValid } = require("./auth.cjs");
 const {
   makeProvider,
   importSession,
@@ -18,6 +18,7 @@ const { Archive } = require("./archive.cjs");
 const { Notifications } = require("./notifications.cjs");
 const { NotificationPrefs, AlertHistory } = require("./alert-log.cjs");
 const { buildAccountCookieView } = require("./agent-api.cjs");
+const { AccountCredentials } = require("./account-credentials.cjs");
 async function probe(socket) {
   return new Promise((resolve, reject) => {
     const c = net.createConnection(socket);
@@ -101,7 +102,7 @@ async function startService({
   if (admin && config.autoLogin) throw fault("ADMIN_AUTOLOGIN_FORBIDDEN");
   config = structuredClone(config);
   const gate = new Exclusive();
-  let onboarding, adminServer, session, controls, archive, notifications, alertHistory, notifPrefs, opsTimer, cookieStatus, renewCookie;
+  let onboarding, adminServer, session, controls, archive, notifications, alertHistory, notifPrefs, accountCreds, opsTimer, cookieStatus, renewCookie, loginWithCredentials, clearCredentials;
   let archiveMetrics = {count:0,bytes:0,approvedScopeMismatch:0,healthy:true}, archiveRows = [];
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const socket = path.join(dataDir, "control.sock");
@@ -171,6 +172,7 @@ async function startService({
     config, store, engine, gate, session, archiveMetrics, archiveRows, notifications,
     alertHistory: alertHistory ? alertHistory.list() : [],
     pushMeta: pushMeta(),
+    accountCredentials: accountCreds,
   });
   function refreshArchive() { archiveMetrics = archive.metrics(); archiveRows = archive.recent(100); }
   function monitor() {
@@ -249,6 +251,11 @@ async function startService({
       alertHistory?.clearResolved();
       return status();
     }
+    if (cmd === "auto_relogin_on" || cmd === "auto_relogin_off") {
+      if (storageFailed) throw fault("STATE_WRITE_FAILED");
+      accountCreds.setAutoRelogin(cmd === "auto_relogin_on");
+      return status();
+    }
     if (storageFailed || engine.stopping || session.failed) throw fault("STATE_WRITE_FAILED");
     if (cmd === "resume") {
       if (store.state.login.terminal || store.state.login.otpIntent) throw fault("LOGIN_TERMINAL");
@@ -301,7 +308,7 @@ async function startService({
   }
   async function dispatch(cmd) {
     try {
-      return await (["status", "pending", "history", "ops", "pause", "test-notification", "notifications_on", "notifications_off", "clear-alert-history"].includes(cmd)
+      return await (["status", "pending", "history", "ops", "pause", "test-notification", "notifications_on", "notifications_off", "clear-alert-history", "auto_relogin_on", "auto_relogin_off"].includes(cmd)
         ? command(cmd) : gate.run(() => command(cmd)));
     } catch (e) {
       if (storageError(e)) { storageFault(); throw fault("STATE_WRITE_FAILED"); }
@@ -382,7 +389,30 @@ async function startService({
     if (startPaused) { store.state.paused = true; store.save(); }
     controls = new Controls(dataDir, config);
     if (admin && fresh) { controls.set({mode:"observe"}); store.state.paused = true; store.save(); }
-    session = new Session({...sessionOptions, dataDir, config, store, clock, onStorageFault:storageFault});
+    accountCreds = new AccountCredentials(dataDir, { clock });
+    const effectiveLogin = providerOptions.loginImpl || login;
+    const sessionRelogin = async (wrappedCookies) => {
+      if (!accountCreds?.canAutoRelogin()) return false;
+      const cred = accountCreds.get();
+      if (!credentialsValid(cred)) return false;
+      try {
+        await effectiveLogin(cred, wrappedCookies, new LoginGuard(store, clock), undefined, config.timeoutMs);
+        accountCreds.recordSuccess(clock());
+        return true;
+      } catch (err) {
+        accountCreds.recordFailure(err?.code || "LOGIN_FAILED");
+        throw err;
+      }
+    };
+    session = new Session({
+      ...sessionOptions,
+      dataDir,
+      config,
+      store,
+      clock,
+      onStorageFault: storageFault,
+      relogin: sessionOptions.relogin !== undefined ? sessionOptions.relogin : sessionRelogin,
+    });
     try { archive = new Archive({dataDir, store, clock}); refreshArchive(); }
     catch (e) {
       if (!storageError(e)) throw e;
@@ -437,6 +467,8 @@ async function startService({
           config,
           cookieFactory: () => onboarding.activeCookies(),
           session,
+          accountCredentials: accountCreds,
+          clock,
         }),
       archive,
     );
@@ -471,7 +503,10 @@ async function startService({
           await dispatch("observe");
           switchedToObserve = true;
         }
-        if (store.state.login.terminal || store.state.login.otpIntent) {
+        if (
+          !store.state.login.otpIntent &&
+          (store.state.login.terminal || (Array.isArray(store.state.login.attempts) && store.state.login.attempts.length >= 2))
+        ) {
           await dispatch("reset-login-breaker");
         }
         await onboarding.save(cookie);
@@ -513,6 +548,138 @@ async function startService({
         account: cookieStatus(),
       };
     };
+    loginWithCredentials = async ({
+      email = "",
+      password = "",
+      save = true,
+      autoRelogin = true,
+      useSaved = false,
+      boundVmId = null,
+      resume = false,
+      mode = "preserve",
+    } = {}) => {
+      if (!ready) throw fault("STARTING");
+      if (
+        !["preserve", "approve", "observe"].includes(mode) ||
+        typeof save !== "boolean" ||
+        typeof autoRelogin !== "boolean" ||
+        typeof useSaved !== "boolean" ||
+        typeof resume !== "boolean"
+      ) {
+        throw fault("BAD_REQUEST");
+      }
+      if (storageFailed || engine.stopping || session.failed) throw fault("STATE_WRITE_FAILED");
+      let cred;
+      if (useSaved) {
+        cred = accountCreds.get();
+        if (!cred) throw fault("NO_CREDENTIALS");
+      } else {
+        cred = { email: typeof email === "string" ? email.trim() : "", password };
+        if (!credentialsValid(cred)) throw fault("CREDENTIALS_INVALID");
+      }
+      const existingBoundVmId = boundVmId || onboarding.status().activeVM?.id || null;
+      const previousMode = config.mode;
+      const targetMode = mode === "preserve" ? previousMode : mode;
+      if (!store.state.paused) await dispatch("pause");
+      for (let i = 0; i < 60 && (gate.busy || engine.busy); i++) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      let switchedToObserve = false;
+      let freshCookie = "";
+      let autoBound = false;
+      try {
+        if (config.mode !== "observe") {
+          await dispatch("observe");
+          switchedToObserve = true;
+        }
+        if (
+          !store.state.login.otpIntent &&
+          (store.state.login.terminal || (Array.isArray(store.state.login.attempts) && store.state.login.attempts.length >= 2))
+        ) {
+          await dispatch("reset-login-breaker");
+        }
+        const captureJar = {
+          rotate(sets) {
+            for (const sc of sets || []) {
+              const m = /^hatch_sess=([^;]+)/.exec(sc);
+              if (m && m[1]) freshCookie = m[1];
+            }
+          },
+        };
+        try {
+          await effectiveLogin(cred, captureJar, new LoginGuard(store, clock), undefined, config.timeoutMs);
+        } catch (loginErr) {
+          if (useSaved) accountCreds.recordFailure(loginErr?.code || "LOGIN_FAILED");
+          throw loginErr;
+        }
+        if (!freshCookie) throw fault("LOGIN_NO_SESSION");
+        await onboarding.save(freshCookie);
+        freshCookie = "";
+        const checked = await onboarding.check();
+        if (checked.connection !== "connected") throw fault("COOKIE_CHECK_FAILED");
+        if (existingBoundVmId) {
+          if (!checked.candidates.some((v) => v.id === existingBoundVmId)) {
+            throw fault("VM_NOT_DISCOVERED");
+          }
+          if (!useSaved && save) {
+            accountCreds.save({ email: cred.email, password: cred.password, autoRelogin });
+          }
+          accountCreds.recordSuccess(clock());
+          await onboarding.select(existingBoundVmId, checked.revision);
+          const verified = await onboarding.check();
+          if (!verified.vmChecked) throw fault("CHECK_SELECTED_VM_REQUIRED");
+          await onboarding.finish();
+          autoBound = true;
+          switchedToObserve = false;
+        } else {
+          if (!useSaved && save) {
+            accountCreds.save({ email: cred.email, password: cred.password, autoRelogin });
+          }
+          accountCreds.recordSuccess(clock());
+        }
+      } catch (err) {
+        freshCookie = "";
+        if (switchedToObserve && previousMode === "approve" && store.state.paused && !storageFailed && !engine.stopping) {
+          try { await dispatch("approve"); } catch {}
+        }
+        throw err;
+      } finally {
+        freshCookie = "";
+        cred = null;
+      }
+      try { monitor(); } catch {}
+      let resumed = false;
+      let resumeBlockedReason = null;
+      if (autoBound && resume) {
+        if (targetMode === "approve") await dispatch("approve");
+        try {
+          await dispatch("resume");
+          resumed = true;
+        } catch (e) {
+          if (e?.code === "GLOBAL_PAUSED") resumeBlockedReason = "GLOBAL_PAUSED";
+          else throw e;
+        }
+      }
+      return {
+        ok: true,
+        loggedIn: true,
+        autoBound,
+        resumed,
+        ...(resumeBlockedReason ? { resumeBlockedReason } : {}),
+        previousMode,
+        mode: config.mode,
+        checkedAt: clock(),
+        account: cookieStatus(),
+        onboarding: onboarding.status(),
+        ops: ops(),
+      };
+    };
+    clearCredentials = () => {
+      if (!ready) throw fault("STARTING");
+      if (storageFailed || engine.stopping) throw fault("STATE_WRITE_FAILED");
+      accountCreds.clear();
+      return { ok: true, ops: ops() };
+    };
     const singleAgent = {
       cookieStatus: () => ({ ok: true, checkedAt: clock(), account: cookieStatus() }),
       cookieCheck: async () => {
@@ -520,9 +687,25 @@ async function startService({
         return { ok: true, checkedAt: clock(), account: cookieStatus() };
       },
       renewCookie: (input) => renewCookie(input),
+      passwordRelogin: (input = {}) =>
+        loginWithCredentials({
+          ...input,
+          useSaved: input.useSaved !== undefined ? input.useSaved : (!input.email && !input.password),
+          resume: input.resume !== undefined ? input.resume : true,
+          mode: input.mode || "preserve",
+        }),
+    };
+    const singleController = {
+      status: () => onboarding.status(),
+      save: (c) => onboarding.save(c),
+      check: () => onboarding.check(),
+      select: (vm, rev) => onboarding.select(vm, rev),
+      finish: () => onboarding.finish(),
+      credentialsLogin: (input) => loginWithCredentials({ ...input, resume: false }),
+      credentialsClear: () => clearCredentials(),
     };
     if (admin)
-      adminServer = await createAdmin({ ...admin, controller: onboarding, operations: {snapshot:ops, control:async action => { await dispatch(action); return ops(); }}, agent: singleAgent });
+      adminServer = await createAdmin({ ...admin, controller: singleController, operations: {snapshot:ops, control:async action => { await dispatch(action); return ops(); }}, agent: singleAgent });
     const beat = () =>
       atomicJSON(path.join(dataDir, "heartbeat.json"), {
         heartbeat: Date.now(),
@@ -578,6 +761,8 @@ async function startService({
     refreshPushState,
     cookieStatus,
     renewCookie,
+    loginWithCredentials,
+    clearCredentials,
     admin: adminServer,
     async stop() {
       if (stopped) return;

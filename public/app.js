@@ -46,6 +46,18 @@ const UI_ERRORS = Object.freeze({
   VM_BINDING_IMMUTABLE: "VM 绑定不可更改；请为其他 VM 创建独立账号。",
   VM_ALREADY_MANAGED: "此 VM 已由其他账号管理，不能重复绑定。",
   LABEL_INVALID: "标签不能为空且不得超过 80 字符。",
+  CREDENTIALS_INVALID: "Muse 邮箱或密码格式无效，请检查后重新输入。",
+  NO_CREDENTIALS: "此账号尚未保存 Muse 邮箱和密码，请先输入邮箱密码登录。",
+  NO_MATCH: "Muse 邮箱或密码错误，请核对后重新输入（自动重登已保护性暂停）。",
+  CAPTCHA: "Muse 上游要求人工验证，请先改用「手动 Cookie（兜底）」导入完成续期。",
+  LOGIN_BREAKER: "登录次数保护熔断已触发（6 小时内最多 2 次），请核对原因后重置登录保护。",
+  LOGIN_OTP_UNCERTAIN: "验证码提交状态不确定，请先人工确认后再重置登录保护。",
+  COOKIE_CHECK_FAILED: "新会话校验未通过，请稍后重试或改用手动 Cookie 导入。",
+  LOGIN_SCHEMA: "Muse 上游登录响应格式异常，请稍后重试或改用手动 Cookie 导入。",
+  LOGIN_NO_SESSION: "Muse 登录未返回有效会话，请检查账号状态或改用手动 Cookie 导入。",
+  LOGIN_FAILED: "Muse 登录请求失败，请检查网络连接后重试。",
+  HTTP_401: "Muse 认证已失效，请重新登录。",
+  HTTP_403: "Muse 拒绝访问，请检查账号权限。",
 });
 
 function operationError(code) {
@@ -164,6 +176,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   let activeTab = "overview", userPickedTab = false, themeMode = "auto";
   let historyFilter = "all", historyQuery = "";
   let rebindExpanded = false;
+  let authMethod = "password";
   let globalPushEnabled = true, accountPushEnabled = true;
   let bannerAction = "goto-onboard";
   let launchPrompt = null; // { accountId, kind: "renew" | "onboard", recommendApprove: boolean, vmName: string }
@@ -212,12 +225,22 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     renderFlowProgress();
   }
 
+  function setAuthMethod(method) {
+    authMethod = method === "cookie" ? "cookie" : "password";
+    setClass($("auth-mode-password"), "is-active", authMethod === "password");
+    setClass($("auth-mode-cookie"), "is-active", authMethod === "cookie");
+    if ($("password-login-pane")) $("password-login-pane").hidden = authMethod !== "password";
+    if ($("cookie-login-pane")) $("cookie-login-pane").hidden = authMethod !== "cookie";
+    if (state) updateWizardProgress(state);
+  }
+
   function openCookieFlow(expand = true) {
     if (expand) rebindExpanded = true;
     clearFlowProgress();
     setTab("onboarding", true);
     if (state) updateWizardProgress(state);
     $("cookie")?.focus?.();
+    if (authMethod === "password") $("muse-email")?.focus?.();
   }
 
   function syncPushToggles() {
@@ -586,7 +609,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
 
   function clearSecrets() {
     uploaded = "";
-    for (const id of ["cookie", "upload", "password"]) if ($(id)) $(id).value = "";
+    for (const id of ["cookie", "upload", "password", "muse-email", "muse-password"]) if ($(id)) $(id).value = "";
     if ($("file-presence")) $("file-presence").textContent = "尚未选择文件（≤ 64 KiB）";
   }
 
@@ -617,6 +640,10 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     if (["notifications_on", "notifications_off", "clear-alert-history"].includes(name)) {
       return !busy && !["STATE_WRITE_FAILED", "STATE_CORRUPT", "STATE_INVALID", "STORAGE_BLOCKED"].includes(s.reason);
     }
+    if (["auto_relogin_on", "auto_relogin_off"].includes(name)) {
+      return !busy && Boolean(ops?.credentials?.configured) &&
+        !["STATE_WRITE_FAILED", "STATE_CORRUPT", "STATE_INVALID", "STORAGE_BLOCKED"].includes(s.reason);
+    }
     if (busy || s.busy) return false;
     if (["observe", "approve", "policy_once", "policy_retry", "reset-login-breaker", "archive"].includes(name)) return s.paused === true;
     if (name === "resume") return s.paused === true && !s.login?.terminal && !s.login?.otpUncertain &&
@@ -642,6 +669,13 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     $("save").disabled = busy || !safe;
     if ($("save-and-check")) $("save-and-check").disabled = !autoReady;
     if ($("one-click-renew")) $("one-click-renew").disabled = !autoReady || !state?.activeVM?.id;
+    const credConfigured = Boolean(ops?.credentials?.configured);
+    const credAuto = Boolean(ops?.credentials?.autoRelogin);
+    for (const id of ["muse-email", "muse-password"]) if ($(id)) $(id).disabled = !autoReady;
+    if ($("password-login-btn")) $("password-login-btn").disabled = !autoReady;
+    if ($("relogin-saved-btn")) $("relogin-saved-btn").disabled = !autoReady || !credConfigured;
+    if ($("clear-saved-cred-btn")) $("clear-saved-cred-btn").disabled = !autoReady || !credConfigured;
+    if ($("auto-relogin-toggle")) $("auto-relogin-toggle").disabled = !credConfigured || !allowed(credAuto ? "auto_relogin_off" : "auto_relogin_on");
     $("check").disabled = busy || !safe || !state?.credentialConfigured;
     $("select").disabled = busy || !safe || !state?.candidates?.length || state?.connection !== "connected";
     $("finish").disabled = busy || !safe || !state?.vmChecked || !state?.selectedVM || state?.finished;
@@ -837,8 +871,8 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       const showStepper = !showBoundCard || rebindExpanded || renewal || showLaunch;
       stepper.hidden = !showStepper;
       if (showStepper) {
-        if ($("stepper-1-title")) $("stepper-1-title").textContent = renewMode ? "粘贴新 Cookie" : "导入 Cookie";
-        if ($("stepper-1-desc")) $("stepper-1-desc").textContent = renewMode ? "自动准备环境并校验凭据" : "粘贴 hatch_sess 或拖入 JSON";
+        if ($("stepper-1-title")) $("stepper-1-title").textContent = renewMode ? "登录 / 更新会话" : "登录 Muse 账号";
+        if ($("stepper-1-desc")) $("stepper-1-desc").textContent = renewMode ? "推荐邮箱密码自动保活，支持 Cookie 兜底" : "推荐邮箱密码登录，也支持粘贴 Cookie";
         if ($("stepper-2-title")) $("stepper-2-title").textContent = renewMode ? "自动绑定原 VM" : "选择工作 VM";
         if ($("stepper-2-desc")) $("stepper-2-desc").textContent = renewMode ? "自动匹配原 VM 并完成验证" : "校验权限并完成安全绑定";
         if ($("stepper-3-title")) $("stepper-3-title").textContent = renewMode ? "一键恢复运行" : "启动运行";
@@ -856,16 +890,19 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
 
     // Update Step 1 headings & primary button between "One-Click Renew" and "First-Time Onboarding"
     if ($("wizard-step-1-heading")) {
-      $("wizard-step-1-heading").textContent = renewMode ? "一键更新 Muse 会话 Cookie" : "导入 Muse 会话";
+      $("wizard-step-1-heading").textContent = renewMode ? "更新 Muse 登录会话" : "登录或导入 Muse 会话";
     }
     if ($("wizard-step-1-sub")) {
       $("wizard-step-1-sub").textContent = renewMode
-        ? `当前已绑定：${short(s.activeVM.name || s.activeVM.id)} · 粘贴新的 hatch_sess 或拖入 Cookie JSON`
-        : "粘贴 hatch_sess 值或拖入导出的 Cookie JSON";
+        ? `当前已绑定：${short(s.activeVM.name || s.activeVM.id)} · 推荐输入邮箱密码开启自动保活，或手动粘贴 Cookie`
+        : "推荐使用 Muse 邮箱密码登录（支持到期自动重登），也可手动导入 Cookie";
     }
     if ($("renew-auto-note")) $("renew-auto-note").hidden = !renewMode;
     if ($("one-click-renew")) $("one-click-renew").hidden = !renewMode;
     if ($("save-and-check")) $("save-and-check").hidden = renewMode;
+    if ($("password-login-btn")) {
+      $("password-login-btn").textContent = renewMode ? "登录并一键续期（自动保活）" : "登录并读取候选 VM";
+    }
 
     // Update Bound Device Card
     if ($("bound-device-card")) {
@@ -879,7 +916,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
           : "会话正在运行。如需更换 Cookie，点击右侧即可自动安全暂停、换新并引导恢复。";
       }
       if ($("toggle-rebind-wizard")) {
-        $("toggle-rebind-wizard").textContent = (rebindExpanded || renewal) ? "收起更新面板" : "更新会话 Cookie…";
+        $("toggle-rebind-wizard").textContent = (rebindExpanded || renewal) ? "收起更新面板" : "更新登录 / Cookie…";
       }
     }
     setClass($("wizard-collapsible"), "is-collapsed", showBoundCard && !rebindExpanded && !renewal);
@@ -1073,6 +1110,20 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     $("ops-next-touch").textContent = humanTime(session.nextTouchAt);
     $("ops-touch-error").textContent = session.lastTouchError ? `最近保活异常 · ${reason(session.lastTouchError)}` : "保活运行正常";
 
+    const cred = value.credentials || { configured: false, emailMasked: null, autoRelogin: false, lastLoginAt: null, lastLoginError: null };
+    if ($("auto-relogin-status")) {
+      $("auto-relogin-status").textContent = cred.configured
+        ? `${cred.autoRelogin ? "已开启" : "已关闭"} · ${cred.emailMasked || "已保存凭据"}${cred.lastLoginError ? ` · 最近异常：${reason(cred.lastLoginError)}` : cred.lastLoginAt ? ` · 最近登录：${humanTime(cred.lastLoginAt)}` : ""}`
+        : "未配置邮箱密码 · 过期时需手动登录或导入 Cookie";
+    }
+    const autoToggle = $("auto-relogin-toggle");
+    if (autoToggle) {
+      setClass(autoToggle, "is-on", Boolean(cred.configured && cred.autoRelogin));
+      setAttr(autoToggle, "aria-checked", Boolean(cred.configured && cred.autoRelogin) ? "true" : "false");
+    }
+    if ($("saved-cred-bar")) $("saved-cred-bar").hidden = !cred.configured;
+    if ($("saved-cred-email")) $("saved-cred-email").textContent = cred.configured ? (cred.emailMasked || "已保存凭据") : "";
+
     if (typeof n.globalPushEnabled === "boolean") globalPushEnabled = n.globalPushEnabled;
     else if (!multi && typeof n.pushEnabled === "boolean") globalPushEnabled = n.pushEnabled;
     accountPushEnabled = typeof n.accountPushEnabled === "boolean"
@@ -1243,6 +1294,8 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
         createdId ? "新账号已创建，请粘贴 Muse Cookie 开始第 1 步接入。" :
         actionName === "notifications_off" ? (root ? "已关闭全局 Telegram 自动推送，告警仅在后台记录。" : "已关闭当前账号 Telegram 自动推送，告警仅在后台记录。") :
         actionName === "notifications_on" ? (root ? "已开启全局 Telegram 自动推送。" : "已开启当前账号 Telegram 自动推送。") :
+        actionName === "auto_relogin_on" ? "已开启邮箱密码自动重登保活。" :
+        actionName === "auto_relogin_off" ? "已关闭邮箱密码自动重登保活（凭据仍保留，可随时重新开启）。" :
         actionName === "clear-alert-history" ? "已清空已恢复告警记录。" :
         root ? "全局控制已生效。解除全局暂停不会恢复子账号。" :
         "操作已生效。",
@@ -1348,6 +1401,8 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
         message(
           actionName === "notifications_off" ? "已关闭 Telegram 自动推送，告警仅在后台记录。" :
           actionName === "notifications_on" ? "已开启 Telegram 自动推送。" :
+          actionName === "auto_relogin_on" ? "已开启邮箱密码自动重登保活。" :
+          actionName === "auto_relogin_off" ? "已关闭邮箱密码自动重登保活（凭据仍保留，可随时重新开启）。" :
           actionName === "clear-alert-history" ? "已清空已恢复告警记录。" :
           "操作已生效。模式、策略和维护操作不会自动恢复运行。",
           "ok"
@@ -1424,6 +1479,175 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       return { ok: false, reason: "账号未进入观察与暂停安全态，请刷新确认。" };
     }
     return { ok: true };
+  }
+
+  // Muse native email + password login (auto-rebinds existing activeVM or discovers candidates for new accounts)
+  async function passwordLogin(useSaved = false) {
+    if (!canAutoPrepare()) return false;
+    let email = "";
+    let pwd = "";
+    if (useSaved) {
+      if (!ops?.credentials?.configured) {
+        message(operationError("NO_CREDENTIALS"), "warn");
+        return false;
+      }
+    } else {
+      email = ($("muse-email")?.value || "").trim();
+      pwd = $("muse-password")?.value || "";
+      if (!email || !email.includes("@") || !pwd) {
+        message(operationError("CREDENTIALS_INVALID"), "warn");
+        (email ? $("muse-password") : $("muse-email"))?.focus?.();
+        return false;
+      }
+    }
+    const id = selectedAccount, auth = authEpoch;
+    if (multi && (!validAccountID(id) || !currentAccount())) return false;
+    const renewMode = Boolean(state?.activeVM?.id);
+    const targetVmName = renewMode ? short(state.activeVM.name || state.activeVM.id) : "";
+    clearSecrets();
+
+    const steps = renewMode
+      ? [
+        { label: "通过 Muse 原生加密协议登录并验证会话", status: "active" },
+        { label: `自动匹配原绑定 VM（${targetVmName}）并开启自动重登保活`, status: "pending" },
+        { label: "续期完成，等待原地确认启动", status: "pending" },
+      ]
+      : [
+        { label: "通过 Muse 原生加密协议登录并保存保活凭据", status: "active" },
+        { label: "读取可选工作 VM（完成后在右侧点击绑定）", status: "pending" },
+      ];
+    const updateProgress = (badge, badgeTone, hint, hintTone = "info") => {
+      flowProgress = {
+        title: renewMode ? "邮箱密码一键续期进度" : "邮箱密码登录接入进度",
+        badge, badgeTone, steps: steps.map(x => ({ ...x })), hint, hintTone,
+      };
+      renderFlowProgress();
+    };
+    const failAt = (idx, hint) => {
+      steps[idx].status = "error";
+      updateProgress("已安全中止", "danger", hint, "danger");
+      message(hint, "danger");
+      return false;
+    };
+
+    const flight = {};
+    actions.add(flight);
+    busy = true;
+    const ticket = ++epoch;
+    stopTimer();
+    controls();
+    message("正在通过 Muse 原生协议登录…", "warn");
+    updateProgress("执行中", "warn", "正在与 Muse 完成加密认证并校验会话…");
+
+    const route = multi ? `/api/accounts/${id}/credentials-login` : "/api/credentials-login";
+    let payload = JSON.stringify(useSaved
+      ? { useSaved: true, save: true, autoRelogin: true }
+      : { email, password: pwd, save: true, autoRelogin: true });
+    pwd = "";
+    try {
+      const request = fetcher(route, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": state.csrfToken },
+        body: payload,
+      });
+      payload = "";
+      const r = await request;
+      if (auth !== authEpoch || ticket !== epoch || (multi && id !== selectedAccount)) return false;
+      let result = null;
+      try { result = await r.json(); } catch { result = null; }
+      if (auth !== authEpoch || ticket !== epoch || (multi && id !== selectedAccount)) return false;
+      if (r.status === 401 && result?.error === "UNAUTHORIZED") {
+        loggedOut();
+        message(operationError("UNAUTHORIZED"), "warn");
+        return false;
+      }
+      if (!r.ok || !result?.ok) {
+        return failAt(0, operationError(result?.error));
+      }
+      epoch++;
+      if (multi) {
+        if (!renderAccounts(result.accounts)) {
+          return failAt(1, "操作响应无法确认，请刷新核对；不会自动重试。");
+        }
+      } else {
+        if (result.onboarding) render({ ...result.onboarding, csrfToken: state?.csrfToken });
+        if (result.ops) renderOps(result.ops);
+      }
+
+      if (result.autoBound) {
+        for (const s of steps) s.status = "done";
+        rebindExpanded = false;
+        const vmName = short(state?.activeVM?.name || state?.activeVM?.id || targetVmName || "目标工作 VM");
+        launchPrompt = {
+          accountId: selectedAccount,
+          kind: "renew",
+          recommendApprove: result.previousMode === "approve",
+          vmName,
+        };
+        updateProgress("已完成", "ok", "邮箱密码登录成功，已自动绑定原 VM 并开启自动重登保活！请点击上方按钮一键确认启动。", "ok");
+        updateWizardProgress(state);
+        controls();
+        message("邮箱密码登录并续期成功！已开启自动重登保活，请在页面内一键确认启动。", "ok");
+        return true;
+      }
+
+      for (const s of steps) s.status = "done";
+      updateProgress("请选择目标 VM", "ok", "登录成功并已开启自动重登保活！请点击右侧目标工作 VM 的「选定并完成接入」完成绑定。", "ok");
+      updateWizardProgress(state);
+      controls();
+      message("Muse 登录成功！已开启自动重登保活，请在右侧点击目标工作 VM 完成接入。", "ok");
+      return true;
+    } catch {
+      if (auth === authEpoch && ticket === epoch) {
+        return failAt(0, "登录请求失败，请检查网络连接后重试；不会自动重复提交。");
+      }
+      return false;
+    } finally {
+      pwd = "";
+      payload = "";
+      releaseAction(flight);
+    }
+  }
+
+  async function clearSavedCredentials() {
+    if (!canAutoPrepare() || !ops?.credentials?.configured) return false;
+    const confirmed = await confirmPrompt(
+      "确认清除此账号已保存的 Muse 邮箱和密码？清除后将关闭自动重登保活，但不会影响当前有效会话。",
+      { title: "清除已保存密码", accept: "清除", danger: true }
+    );
+    if (!confirmed) return false;
+    const id = selectedAccount, auth = authEpoch;
+    if (multi && (!validAccountID(id) || !currentAccount())) return false;
+    const flight = {};
+    actions.add(flight);
+    busy = true;
+    const ticket = ++epoch;
+    stopTimer();
+    controls();
+    message("正在清除已保存凭据…", "warn");
+    const route = multi ? `/api/accounts/${id}/credentials-clear` : "/api/credentials-clear";
+    try {
+      const r = await fetcher(route, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": state.csrfToken },
+        body: "{}",
+      });
+      if (auth !== authEpoch || ticket !== epoch || (multi && id !== selectedAccount)) return false;
+      if (r.status === 401) { loggedOut(); message(operationError("UNAUTHORIZED"), "warn"); return false; }
+      const result = await r.json();
+      if (auth !== authEpoch || ticket !== epoch || (multi && id !== selectedAccount)) return false;
+      if (!r.ok || !result?.ok) { message(operationError(result?.error), "danger"); return false; }
+      epoch++;
+      if (multi) renderAccounts(result.accounts);
+      else if (result.ops) renderOps(result.ops);
+      message("已清除保存的 Muse 邮箱和密码，自动重登保活已关闭。", "ok");
+      return true;
+    } catch {
+      if (auth === authEpoch && ticket === epoch) message("请求失败。请刷新确认状态；不会自动重复提交。", "danger");
+      return false;
+    } finally {
+      releaseAction(flight);
+    }
   }
 
   // One-click Cookie renewal for already-bound accounts (auto-prepares environment + re-binds immutable activeVM)
@@ -1741,10 +1965,25 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   $("launch-observe-resume")?.addEventListener("click", () => launchAfterOnboarding("observe"));
   $("launch-clear-global-pause")?.addEventListener("click", () => globalControl("resume"));
   $("one-click-renew")?.addEventListener("click", oneClickRenewCookie);
+  $("auth-mode-password")?.addEventListener("click", () => setAuthMethod("password"));
+  $("auth-mode-cookie")?.addEventListener("click", () => setAuthMethod("cookie"));
+  $("password-login-btn")?.addEventListener("click", () => passwordLogin(false));
+  $("relogin-saved-btn")?.addEventListener("click", () => passwordLogin(true));
+  $("clear-saved-cred-btn")?.addEventListener("click", clearSavedCredentials);
+  $("muse-password")?.addEventListener("keydown", e => {
+    if (e?.key === "Enter") { e.preventDefault?.(); passwordLogin(false); }
+  });
+  $("auto-relogin-toggle")?.addEventListener("click", () => {
+    const on = Boolean(ops?.credentials?.autoRelogin);
+    return control(on ? "auto_relogin_off" : "auto_relogin_on");
+  });
   $("toggle-rebind-wizard")?.addEventListener("click", () => {
     rebindExpanded = !rebindExpanded;
     if (state) updateWizardProgress(state);
-    if (rebindExpanded) $("cookie")?.focus?.();
+    if (rebindExpanded) {
+      $("cookie")?.focus?.();
+      if (authMethod === "password") $("muse-email")?.focus?.();
+    }
   });
   $("policy-quick-pause")?.addEventListener("click", () => control("pause"));
   $("smart-mode-switch")?.addEventListener("click", pauseAndSwitchMode);
@@ -1855,7 +2094,8 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   controls();
   return {
     render, renderOps, refresh, pollOps, action, control, globalControl, clearSecrets, loggedOut,
-    saveAndCheck, oneClickRenewCookie, selectVerifyAndFinish, launchAfterOnboarding,
+    saveAndCheck, oneClickRenewCookie, passwordLogin, clearSavedCredentials, setAuthMethod,
+    selectVerifyAndFinish, launchAfterOnboarding,
     pauseAndSwitchMode, pauseAndApplyPolicy, setTab,
     state: () => state,
   };

@@ -12,36 +12,74 @@ function makeProvider({
   loginImpl = login,
   cookieFactory,
   session,
+  accountCredentials = null,
+  clock = Date.now,
 }) {
+  async function attemptAccountRelogin(cookies) {
+    if (!accountCredentials?.canAutoRelogin()) return false;
+    const cred = accountCredentials.get();
+    if (!credentialsValid(cred)) return false;
+    try {
+      await loginImpl(
+        cred,
+        cookies,
+        new LoginGuard(store, clock),
+        undefined,
+        config.timeoutMs,
+      );
+      accountCredentials.recordSuccess(clock());
+      return true;
+    } catch (err) {
+      accountCredentials.recordFailure(err?.code || "LOGIN_FAILED");
+      throw err;
+    }
+  }
   return async (vm, { allowLogin = false } = {}) => {
     if (store.state.login.terminal) throw fault("LOGIN_TERMINAL");
     const jar = cookieFactory?.() || new Cookies(dataDir, path.join(secretsDir, "cookies.json"));
     const cookies = session ? session.cookies(jar) : jar;
+    let reloggedIn = false;
     try {
       cookies.header();
     } catch (e) {
-      if (e.code !== "NO_SESSION" || !config.autoLogin || !allowLogin) throw e;
-      let cred;
-      try {
-        cred = readJSON(path.join(secretsDir, "credentials.json"));
-      } catch {
-        throw fault("NO_CREDENTIALS");
+      if (e.code !== "NO_SESSION" || !allowLogin) throw e;
+      if (accountCredentials?.canAutoRelogin()) {
+        await attemptAccountRelogin(cookies);
+        reloggedIn = true;
+      } else {
+        if (!config.autoLogin) throw e;
+        let cred;
+        try {
+          cred = readJSON(path.join(secretsDir, "credentials.json"));
+        } catch {
+          throw fault("NO_CREDENTIALS");
+        }
+        if (!credentialsValid(cred)) throw fault("NO_CREDENTIALS");
+        await loginImpl(
+          cred,
+          cookies,
+          new LoginGuard(store, clock),
+          undefined,
+          config.timeoutMs,
+        );
+        reloggedIn = true;
       }
-      if (!credentialsValid(cred)) throw fault("NO_CREDENTIALS");
-      await loginImpl(
-        cred,
-        cookies,
-        new LoginGuard(store),
-        undefined,
-        config.timeoutMs,
-      );
     }
-    // Do not relogin on token errors, especially opaque 403. User renewal is explicit.
     try {
       return await connectImpl(vm, cookies, config.timeoutMs);
     } catch (e) {
+      if (
+        !reloggedIn &&
+        allowLogin &&
+        ["HTTP_401", "NO_SESSION"].includes(e?.code) &&
+        !store.state.login.terminal &&
+        accountCredentials?.canAutoRelogin()
+      ) {
+        await attemptAccountRelogin(cookies);
+        return await connectImpl(vm, cookies, config.timeoutMs);
+      }
       if (["NO_MATCH", "CAPTCHA", "RATE_LIMIT"].includes(e.code))
-        new LoginGuard(store).stop(e.code);
+        new LoginGuard(store, clock).stop(e.code);
       throw e;
     }
   };

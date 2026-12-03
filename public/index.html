@@ -303,12 +303,21 @@
                       <h3 id="session-title">会话保活</h3>
                     </div>
                     <div class="action-cluster">
-                      <button id="overview-renew-cookie" class="btn-primary btn-compact" type="button">更新 Cookie</button>
+                      <button id="overview-renew-cookie" class="btn-primary btn-compact" type="button">更新登录 / Cookie</button>
                       <button id="ops-reset" class="secondary btn-compact" type="button">重置登录保护…</button>
                     </div>
                   </div>
 
                   <p id="ops-session" class="group-lead"></p>
+                  <div class="setting-row compact-setting-row">
+                    <div class="setting-info">
+                      <span class="setting-label">邮箱密码自动重登保活</span>
+                      <span id="auto-relogin-status" class="setting-desc">未配置邮箱密码 · 过期时需手动登录或导入 Cookie</span>
+                    </div>
+                    <button id="auto-relogin-toggle" class="apple-switch" role="switch" aria-checked="false" aria-label="切换邮箱密码自动重登保活" type="button">
+                      <span class="apple-switch-thumb" aria-hidden="true"></span>
+                    </button>
+                  </div>
                   <dl class="inset-list details-grid">
                     <div class="inset-row"><dt>最近令牌签发</dt><dd id="ops-token-mint" class="mono-text"></dd></div>
                     <div class="inset-row"><dt>最近 Cookie 轮换</dt><dd id="ops-cookie-rotation" class="mono-text"></dd></div>
@@ -571,29 +580,63 @@
                   </div>
 
                   <p id="renew-auto-note" class="renew-auto-note" hidden>
-                    系统将自动完成前置准备（启用 / 暂停 / 观察模式 / 重置保护）、验证新 Cookie 并重新绑定原工作 VM，无需手工切换页面。
+                    系统将自动完成前置准备（启用 / 暂停 / 观察模式 / 重置保护）、验证新会话并重新绑定原工作 VM，无需手工切换页面。
                   </p>
 
-                  <label for="cookie">会话凭据（提交后自动清除）</label>
-                  <input id="cookie" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="65536" placeholder="粘贴 hatch_sess 原始值或 JSON 数组…" />
-
-                  <!-- Apple 风格无原生按钮文件拖放区 -->
-                  <div id="dropzone" class="apple-dropzone">
-                    <input id="upload" class="sr-file-input" type="file" accept=".json,application/json" />
-                    <label class="dropzone-label" for="upload">
-                      <svg class="dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                        <polyline points="17 8 12 3 7 8" />
-                        <line x1="12" y1="3" x2="12" y2="15" />
-                      </svg>
-                      <span class="dropzone-title">点击选择或拖入 Cookie JSON 文件</span>
-                      <span id="file-presence" class="dropzone-sub">尚未选择文件（≤ 64 KiB）</span>
-                    </label>
+                  <div class="apple-segmented auth-method-switch" role="tablist" aria-label="会话登录方式">
+                    <button id="auth-mode-password" class="seg-btn is-active" type="button">邮箱密码登录（推荐）</button>
+                    <button id="auth-mode-cookie" class="seg-btn" type="button">手动 Cookie（兜底）</button>
                   </div>
 
-                  <div class="wizard-actions">
-                    <button id="one-click-renew" class="btn-primary btn-block" type="button" hidden>一键更新 Cookie</button>
-                    <button id="save-and-check" class="btn-primary btn-block" type="button">继续：验证并读取候选 VM</button>
+                  <div id="password-login-pane" class="auth-pane">
+                    <div id="saved-cred-bar" class="saved-cred-bar" hidden>
+                      <div class="saved-cred-info">
+                        <span class="saved-cred-label">已保存 Muse 凭据</span>
+                        <span id="saved-cred-email" class="mono-text"></span>
+                      </div>
+                      <div class="action-cluster">
+                        <button id="relogin-saved-btn" class="btn-primary btn-compact" type="button">用已保存密码重登</button>
+                        <button id="clear-saved-cred-btn" class="secondary btn-compact" type="button">清除密码</button>
+                      </div>
+                    </div>
+
+                    <label for="muse-email">Muse 登录邮箱</label>
+                    <input id="muse-email" type="email" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="320" placeholder="输入 Muse 账号邮箱…" />
+
+                    <label for="muse-password">Muse 登录密码（服务端 0600 隔离保存，页面提交后立即清除）</label>
+                    <input id="muse-password" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="1024" placeholder="输入 Muse 登录密码…" />
+
+                    <p class="group-footnote password-login-note">
+                      通过 Muse 原生加密协议登录并开启到期自动重登保活（6 小时最多 2 次熔断保护；每次自动重登会产生 1 封未读验证邮件，无需点击）。
+                    </p>
+
+                    <div class="wizard-actions">
+                      <button id="password-login-btn" class="btn-primary btn-block" type="button">登录并读取候选 VM</button>
+                    </div>
+                  </div>
+
+                  <div id="cookie-login-pane" class="auth-pane" hidden>
+                    <label for="cookie">会话凭据（提交后自动清除）</label>
+                    <input id="cookie" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="65536" placeholder="粘贴 hatch_sess 原始值或 JSON 数组…" />
+
+                    <!-- Apple 风格无原生按钮文件拖放区 -->
+                    <div id="dropzone" class="apple-dropzone">
+                      <input id="upload" class="sr-file-input" type="file" accept=".json,application/json" />
+                      <label class="dropzone-label" for="upload">
+                        <svg class="dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                          <polyline points="17 8 12 3 7 8" />
+                          <line x1="12" y1="3" x2="12" y2="15" />
+                        </svg>
+                        <span class="dropzone-title">点击选择或拖入 Cookie JSON 文件</span>
+                        <span id="file-presence" class="dropzone-sub">尚未选择文件（≤ 64 KiB）</span>
+                      </label>
+                    </div>
+
+                    <div class="wizard-actions">
+                      <button id="one-click-renew" class="btn-primary btn-block" type="button" hidden>一键更新 Cookie</button>
+                      <button id="save-and-check" class="btn-primary btn-block" type="button">继续：验证并读取候选 VM</button>
+                    </div>
                   </div>
                 </section>
 

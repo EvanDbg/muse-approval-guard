@@ -399,12 +399,12 @@ test("restart global latch overrides unpaused ledgers before poll or touch; late
   assert.equal(closed, 1);
 });
 
-test("entrypoint chooses multi by env or existing registry; CLI account option and package report 0.7.8", async (t) => {
+test("entrypoint chooses multi by env or existing registry; CLI account option and package report 0.8.0", async (t) => {
   const d = dir(t),
     s = await start(t, d),
     a = await s.accounts.create("A");
-  assert.equal(require("../package.json").version, "0.7.8");
-  assert.equal(require("../package-lock.json").packages[""].version, "0.7.8");
+  assert.equal(require("../package.json").version, "0.8.0");
+  assert.equal(require("../package-lock.json").packages[""].version, "0.8.0");
   assert.equal((await request("status", d, a.id)).paused, true);
   await s.stop();
   const cfg = path.join(d, "config.json");
@@ -427,7 +427,7 @@ test("entrypoint chooses multi by env or existing registry; CLI account option a
   proc.stderr.on("data", (b) => (err += b));
   t.after(() => proc.kill("SIGTERM"));
   await until(() => output.includes("started") || proc.exitCode !== null);
-  assert.ok(output.includes("0.7.8"), err);
+  assert.ok(output.includes("0.8.0"), err);
   assert.equal((await request("status", d)).multiAccount, true);
   const cli = spawn(
     process.execPath,

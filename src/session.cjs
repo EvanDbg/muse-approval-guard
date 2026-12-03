@@ -4,10 +4,10 @@ const { atomicJSON, readJSON, fault } = require("./state.cjs");
 const { mintToken } = require("./transport.cjs");
 const { LoginGuard } = require("./auth.cjs");
 const storageError = e => ["STATE_WRITE_FAILED", "STATE_INVALID", "STATE_CORRUPT"].includes(e?.code) || /^ARCHIVE_/.test(e?.code || "");
-const touchCodes = new Set(["HTTP_401", "HTTP_403", "HTTP_429", "RATE_LIMIT", "CAPTCHA", "NO_MATCH", "NO_SESSION", "LOGIN_TERMINAL", "HTTP_NETWORK", "TIMEOUT", "TOKEN_SCHEMA", "COOKIES_INVALID", "STATE_WRITE_FAILED"]);
+const touchCodes = new Set(["HTTP_401", "HTTP_403", "HTTP_429", "RATE_LIMIT", "CAPTCHA", "NO_MATCH", "NO_SESSION", "LOGIN_TERMINAL", "LOGIN_BREAKER", "LOGIN_OTP_UNCERTAIN", "HTTP_NETWORK", "TIMEOUT", "TOKEN_SCHEMA", "COOKIES_INVALID", "STATE_WRITE_FAILED"]);
 class Session {
-  constructor({dataDir, config, store, clock = Date.now, onStorageFault = () => {}, mint = mintToken}) {
-    Object.assign(this, {config, store, clock, onStorageFault, mint});
+  constructor({dataDir, config, store, clock = Date.now, onStorageFault = () => {}, mint = mintToken, relogin = null}) {
+    Object.assign(this, {config, store, clock, onStorageFault, mint, relogin});
     this.file = path.join(dataDir, "session-state.json");
     this.state = fs.existsSync(this.file) ? readJSON(this.file) : {
       lastTokenMint: null, lastCookieRotation: null, lastTouch: null,
@@ -46,8 +46,27 @@ class Session {
     if (this.stopped || this.store.state.paused || this.store.state.login.terminal) return;
     this.update({lastTouch: this.clock()});
     try {
-      // No provider, WebSocket, native login or OTP path exists here.
-      await this.mint(vm, this.cookies(jar), this.config.timeoutMs);
+      const wrapped = this.cookies(jar);
+      try {
+        await this.mint(vm, wrapped, this.config.timeoutMs);
+      } catch (firstErr) {
+        if (
+          typeof this.relogin === "function" &&
+          ["HTTP_401", "NO_SESSION"].includes(firstErr?.code) &&
+          !this.stopped &&
+          !this.store.state.paused &&
+          !this.store.state.login.terminal
+        ) {
+          const recovered = await this.relogin(wrapped);
+          if (recovered) {
+            await this.mint(vm, wrapped, this.config.timeoutMs);
+          } else {
+            throw firstErr;
+          }
+        } else {
+          throw firstErr;
+        }
+      }
       this.update({touchFailures: 0, lastTouchError: null, nextTouchAt: this.stopped || this.store.state.paused ? null : this.clock() + this.status().intervalMs});
     } catch (e) {
       if (storageError(e)) { this.failed = true; this.onStorageFault(); throw e; }

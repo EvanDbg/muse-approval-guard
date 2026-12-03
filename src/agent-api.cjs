@@ -95,6 +95,7 @@ function buildAccountCookieView({ id = "default", label = "Default", enabled = t
     lastTouch,
     lastTouchError,
     activeAlerts,
+    passwordAutoRelogin: Boolean(ops?.credentials?.configured && ops?.credentials?.autoRelogin),
   };
 }
 

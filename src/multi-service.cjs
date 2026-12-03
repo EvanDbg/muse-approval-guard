@@ -606,6 +606,8 @@ async function startMultiService(options) {
           "notifications_on",
           "notifications_off",
           "clear-alert-history",
+          "auto_relogin_on",
+          "auto_relogin_off",
           "status",
           "ops",
           "pending",
@@ -614,6 +616,33 @@ async function startMultiService(options) {
       )
         throw fault("UNKNOWN_COMMAND");
       return child(id).control(action);
+    },
+    async credentialsLogin(id, input = {}) {
+      writable();
+      const a = account(id);
+      if (a.removed) throw fault("ACCOUNT_REMOVED");
+      const c = child(id);
+      const enableIfDisabled = input.enableIfDisabled !== false;
+      if (!a.enabled) {
+        if (!enableIfDisabled) throw fault("ACCOUNT_DISABLED");
+        await manager.control(id, "enable");
+      }
+      const boundVmId = a.boundVmId || c.onboarding.status().activeVM?.id || null;
+      return c.loginWithCredentials({
+        email: input.email,
+        password: input.password,
+        save: input.save !== false,
+        autoRelogin: input.autoRelogin !== false,
+        useSaved: input.useSaved === true,
+        boundVmId,
+        resume: false,
+      });
+    },
+    async credentialsClear(id) {
+      writable();
+      const a = account(id);
+      if (a.removed) throw fault("ACCOUNT_REMOVED");
+      return child(id).clearCredentials();
     },
     async remove(id) {
       writable();
@@ -684,6 +713,59 @@ async function startMultiService(options) {
       const latest = account(id);
       return {
         ...res,
+        globalPaused: registry.globalPaused,
+        storageBlocked,
+        checkedAt: Date.now(),
+        account: accountCookieView(latest),
+      };
+    },
+    async passwordRelogin(id, input = {}) {
+      if (!ready) throw fault("STARTING");
+      const mode = input.mode ?? "preserve";
+      const resume = input.resume ?? true;
+      const enableIfDisabled = input.enableIfDisabled ?? false;
+      const save = input.save ?? true;
+      const autoRelogin = input.autoRelogin ?? true;
+      const useSaved = input.useSaved !== undefined ? input.useSaved : (!input.email && !input.password);
+      if (
+        !["preserve", "approve", "observe"].includes(mode) ||
+        typeof resume !== "boolean" ||
+        typeof enableIfDisabled !== "boolean" ||
+        typeof save !== "boolean" ||
+        typeof autoRelogin !== "boolean" ||
+        typeof useSaved !== "boolean"
+      ) {
+        throw fault("BAD_REQUEST");
+      }
+      writable();
+      const a = account(id);
+      if (a.removed) throw fault("ACCOUNT_REMOVED");
+      if (!a.enabled && !enableIfDisabled) throw fault("ACCOUNT_DISABLED");
+      const c = child(id);
+      const boundVmId = a.boundVmId || c.onboarding.status().activeVM?.id;
+      if (!boundVmId) throw fault("EXPLICIT_VM_REQUIRED");
+      if (!a.enabled && enableIfDisabled) {
+        await manager.control(id, "enable");
+      }
+      const res = await c.loginWithCredentials({
+        email: input.email,
+        password: input.password,
+        save,
+        autoRelogin,
+        useSaved,
+        boundVmId,
+        resume,
+        mode,
+      });
+      const latest = account(id);
+      return {
+        ok: true,
+        loggedIn: res.loggedIn,
+        autoBound: res.autoBound,
+        resumed: res.resumed,
+        ...(res.resumeBlockedReason ? { resumeBlockedReason: res.resumeBlockedReason } : {}),
+        previousMode: res.previousMode,
+        mode: res.mode,
         globalPaused: registry.globalPaused,
         storageBlocked,
         checkedAt: Date.now(),

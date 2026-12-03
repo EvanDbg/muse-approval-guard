@@ -73,6 +73,9 @@ function credentialsValid(c) {
     c.password.length <= 4096
   );
 }
+const LOGIN_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:153.0) Gecko/20100101 Firefox/153.0";
+
 async function login(
   cred,
   cookies,
@@ -90,8 +93,11 @@ async function login(
         method: "POST",
         headers: {
           ...headers,
+          "User-Agent": LOGIN_UA,
           Referer: "https://muse.ai/login",
-          Cookie: [...jar].map(([k, v]) => k + "=" + v).join("; "),
+          ...(jar.size
+            ? { Cookie: [...jar].map(([k, v]) => k + "=" + v).join("; ") }
+            : {}),
           ...(csrf ? { "X-Hatch-Csrf-Token": csrf } : {}),
         },
         body: JSON.stringify(body),
@@ -100,7 +106,10 @@ async function login(
     );
     for (const s of r.cookies) {
       const m = /^([A-Za-z0-9_-]+)=([^;]*)/.exec(s);
-      if (m && !/[\r\n]/.test(m[2])) jar.set(m[1], m[2]);
+      if (m && !/[\r\n]/.test(m[2])) {
+        if (/expires=Thu,\s*01\s+Jan\s+1970/i.test(s)) jar.delete(m[1]);
+        else jar.set(m[1], m[2]);
+      }
     }
     const code = r.json?.code || r.json?.error?.code;
     if (["no_match", "NO_MATCH"].includes(code)) throw fault("NO_MATCH");
@@ -145,4 +154,20 @@ async function login(
     throw e.code ? e : fault("LOGIN_FAILED");
   }
 }
-module.exports = { LoginGuard, buildBlob, login, credentialsValid };
+
+async function loginAndExtractCookie(cred, guard, request = httpJSON, timeout = 15000) {
+  let extracted = "";
+  const capture = {
+    rotate(sets) {
+      for (const sc of sets || []) {
+        const m = /^hatch_sess=([^;]+)/.exec(sc);
+        if (m && m[1]) extracted = m[1];
+      }
+    },
+  };
+  await login(cred, capture, guard, request, timeout);
+  if (!extracted) throw fault("LOGIN_NO_SESSION");
+  return extracted;
+}
+
+module.exports = { LoginGuard, buildBlob, login, loginAndExtractCookie, credentialsValid };
