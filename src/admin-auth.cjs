@@ -140,9 +140,10 @@ class AdminAuth {
       limiter = { inflight: 0 },
       sessionStore = null,
       authorityKey = "",
+      allowSetup = false,
     } = {},
   ) {
-    this.material = validateHash(material);
+    this.material = material === null && allowSetup ? null : validateHash(material);
     this.clock = clock;
     this.ttl = sessionTtlMs;
     this.maxSessions = maxSessions;
@@ -156,7 +157,7 @@ class AdminAuth {
     this.inflight = 0;
     this.epoch = 0;
     this.blocked = false;
-    if (this.sessionStore && this.authorityKey) {
+    if (this.material && this.sessionStore && this.authorityKey) {
       const loaded = this.sessionStore.load(
         this.authorityKey,
         fingerprint(this.material),
@@ -173,10 +174,30 @@ class AdminAuth {
       }
     }
   }
+  get setupRequired() {
+    return this.material === null && !this.blocked;
+  }
   #persist() {
-    if (this.sessionStore && this.authorityKey && !this.blocked) {
+    if (this.material && this.sessionStore && this.authorityKey && !this.blocked) {
       this.sessionStore.save(this.authorityKey, fingerprint(this.material), this.sessions);
     }
+  }
+  createSession() {
+    if (this.blocked || !this.material) throw fault("UNAUTHORIZED");
+    this.prune();
+    while (this.sessions.size >= this.maxSessions)
+      this.sessions.delete(this.sessions.keys().next().value);
+    const now = this.clock();
+    const id = crypto.randomBytes(32).toString("hex"),
+      csrf = crypto.randomBytes(32).toString("hex");
+    this.sessions.set(id, {
+      csrf,
+      expires: now + this.ttl,
+      renewedAt: now,
+      cookieNeedsRefresh: false,
+    });
+    this.#persist();
+    return { id, csrf };
   }
   invalidate(material) {
     this.epoch++;
@@ -206,6 +227,7 @@ class AdminAuth {
   }
   async verifyPassword(password, remote, expectedEpoch = this.epoch) {
     if (this.blocked) throw fault("ADMIN_AUTH_WRITE_FAILED");
+    if (!this.material) throw fault("SETUP_REQUIRED");
     if (expectedEpoch !== this.epoch) throw fault("UNAUTHORIZED");
     const material = this.material;
     this.prune();
@@ -256,24 +278,11 @@ class AdminAuth {
     await this.verifyPassword(password, remote, expectedEpoch);
     if (this.blocked || expectedEpoch !== this.epoch) throw fault("UNAUTHORIZED");
     this.failures.delete(remote);
-    this.prune();
-    while (this.sessions.size >= this.maxSessions)
-      this.sessions.delete(this.sessions.keys().next().value);
-    const now = this.clock();
-    const id = crypto.randomBytes(32).toString("hex"),
-      csrf = crypto.randomBytes(32).toString("hex");
-    this.sessions.set(id, {
-      csrf,
-      expires: now + this.ttl,
-      renewedAt: now,
-      cookieNeedsRefresh: false,
-    });
-    this.#persist();
-    return { id, csrf };
+    return this.createSession();
   }
   get(id) {
     this.prune();
-    if (this.blocked) return undefined;
+    if (this.blocked || !this.material) return undefined;
     const s = this.sessions.get(id);
     if (!s) return undefined;
     // Sliding session expiration: extend TTL on active access

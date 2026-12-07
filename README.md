@@ -29,7 +29,54 @@
 - 独立可写数据目录，运行 UID/GID `1000:1000`。不要挂载其他 Muse 服务的数据或登录目录。
 - 后端仅绑定宿主 `127.0.0.1:18761`；公开访问由已有反向代理终止 HTTPS，不能直接裸露后端端口。
 
-## 首次部署
+## 30 秒快速部署（推荐：直接拉取 GHCR 镜像）
+
+官方多架构镜像同时支持 **`linux/amd64` 与 `linux/arm64`**（x86 服务器、群晖/绿联 NAS、树莓派、ARM 云服务器、Apple Silicon 均可直接运行），只需挂载 **1 个持久化数据卷** 即可开箱使用：
+
+### 方式一：`docker run` 一键启动
+
+```sh
+docker run -d \
+  --name muse-approval-guard \
+  --restart unless-stopped \
+  -p 8789:8789 \
+  -v muse_guard_data:/app/data \
+  ghcr.io/evandbg/muse-approval-guard:latest
+```
+
+### 方式二：Docker Compose（推荐，完整模板见 [docker-compose.ghcr.yml](docker-compose.ghcr.yml)）
+
+```yaml
+services:
+  guardian:
+    image: ghcr.io/evandbg/muse-approval-guard:latest
+    container_name: muse-approval-guard
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "8789:8789"
+    volumes:
+      - muse_guard_data:/app/data
+
+volumes:
+  muse_guard_data:
+```
+
+### 首次启动步骤
+1. 启动容器后，直接打开 `http://<你的服务器IP或localhost>:8789`（或你配置的反代 HTTPS 域名）。
+2. 页面会自动弹出 **「初始化 Muse 审批守卫」**，输入并确认 **初始管理密码（最低 8 位字符）** 即可自动进入工作台。
+3. 初始化完成后，管理密码哈希、365 天登录会话、默认配置、多账号加密凭据/Cookie 与 SQLite 归档全部自动持久化在 `muse_guard_data`（`/app/data`）中，后续重启或拉取新镜像升级均不丢数据；初始化接口亦永久锁定关闭。
+4. （可选）如果你挂在公网 HTTPS 反向代理后，建议通过环境变量显式锁定允许的精确域名以启用最严格的 `__Host-` HTTPS 模式：
+   ```dotenv
+   MUSE_ADMIN_ORIGINS=["https://muse-guard.example.com"]
+   ```
+
+---
+
+## 进阶：源码构建与四目录严格部署（原有方式完全兼容）
 
 ```sh
 npm ci

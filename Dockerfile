@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 FROM node:22-bookworm-slim AS dependencies
 WORKDIR /app
-# Toolchain retained only in build stages; sodium-native ships Linux ARM64 prebuilds.
+# Build toolchain retained only in build stages; sodium-native ships prebuilds for linux/amd64 and linux/arm64.
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ cmake pkg-config ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && node -e "require('sodium-native'); require('ws')"
@@ -17,15 +17,29 @@ ENV TMPDIR=/test-tmp
 RUN npm test
 
 FROM node:22-bookworm-slim AS runtime
-ENV NODE_ENV=production NODE_OPTIONS=--max-old-space-size=128
+LABEL org.opencontainers.image.title="Muse Approval Guard" \
+      org.opencontainers.image.description="Multi-account Muse approval guard with native email/password auto-relogin, Cookie fallback, web first-boot setup, Telegram alerts, and Agent API" \
+      org.opencontainers.image.source="https://github.com/EvanDbg/muse-approval-guard" \
+      org.opencontainers.image.url="https://github.com/EvanDbg/muse-approval-guard"
+ENV NODE_ENV=production \
+    NODE_OPTIONS=--max-old-space-size=256 \
+    MUSE_DATA_DIR=/app/data \
+    MUSE_SECRETS_DIR=/app/secrets \
+    MUSE_MULTI_ACCOUNT=true \
+    MUSE_ADMIN_ENABLED=true \
+    MUSE_ADMIN_HOST=0.0.0.0 \
+    MUSE_ADMIN_PORT=8789 \
+    MUSE_NOTIFICATION_POLICY=cookie_once
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libstdc++6 && rm -rf /var/lib/apt/lists/* && mkdir -p /app/data /app/config /app/secrets && chown node:node /app/data
-COPY --from=tested --chown=node:node /app/node_modules ./node_modules
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libstdc++6 && rm -rf /var/lib/apt/lists/* && mkdir -p /app/data /app/config /app/secrets /app/admin-auth && chown 1000:1000 /app/data /app/admin-auth && chmod 700 /app/data /app/admin-auth
+COPY --from=dependencies --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package.json package-lock.json ./
 COPY --chown=node:node src ./src
 COPY --chown=node:node public ./public
 COPY --chown=node:node scripts ./scripts
 USER 1000:1000
+EXPOSE 8789
+VOLUME ["/app/data"]
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 CMD ["node", "src/health.cjs"]
 STOPSIGNAL SIGTERM
 CMD ["node", "src/main.cjs"]

@@ -11,8 +11,11 @@ function importCookieJSON(text) {
 
 const UI_ERRORS = Object.freeze({
   CURRENT_PASSWORD_INVALID: "当前密码不正确，请重新输入。",
-  PASSWORD_CONFIRM_MISMATCH: "两次新密码不一致，请重新输入。",
+  PASSWORD_CONFIRM_MISMATCH: "两次输入的密码不一致，请重新输入。",
   PASSWORD_INVALID: "新密码须至少 12 个 Unicode 字符，且 UTF-8 不超过 1024 字节。",
+  SETUP_PASSWORD_INVALID: "初始管理密码须至少 8 个字符，且不超过 1024 字节。",
+  SETUP_ALREADY_COMPLETED: "管理密码已完成初始化，请直接登录。",
+  SETUP_REQUIRED: "请先完成首次管理密码初始化。",
   PASSWORD_UNCHANGED: "新密码不能与当前密码相同。",
   PASSWORD_CHANGE_BUSY: "密码修改正在处理，请勿重复提交。",
   PASSWORD_CHANGE_UNAVAILABLE: "此管理实例未配置密码修改能力，请联系管理员。",
@@ -485,6 +488,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       clearAccountDetail(); selectedAccount = value.accounts[0]?.id || "";
     }
     $("login-panel").hidden = true;
+    if ($("setup-panel")) $("setup-panel").hidden = true;
     $("workspace").hidden = false;
     setClass($("workspace"), "is-multi", true);
     $("multi-panel").hidden = false;
@@ -620,7 +624,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
 
   function clearSecrets() {
     uploaded = "";
-    for (const id of ["cookie", "upload", "password", "muse-email", "muse-password"]) if ($(id)) $(id).value = "";
+    for (const id of ["cookie", "upload", "password", "setup-password", "setup-confirm-password", "muse-email", "muse-password"]) if ($(id)) $(id).value = "";
     if ($("file-presence")) $("file-presence").textContent = "尚未选择文件（≤ 64 KiB）";
   }
 
@@ -676,7 +680,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     passwordControls();
     const safe = state?.mode === "observe" && state?.paused;
     const autoReady = canAutoPrepare();
-    for (const id of ["login-button", "logout", "refresh", "upload", "password", "cookie", "vm"]) if ($(id)) $(id).disabled = busy;
+    for (const id of ["login-button", "setup-button", "setup-password", "setup-confirm-password", "logout", "refresh", "upload", "password", "cookie", "vm"]) if ($(id)) $(id).disabled = busy;
     $("save").disabled = busy || !safe;
     if ($("save-and-check")) $("save-and-check").disabled = !autoReady;
     if ($("one-click-renew")) $("one-click-renew").disabled = !autoReady || !state?.activeVM?.id;
@@ -1007,6 +1011,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     state = s;
     if (Object.hasOwn(s, "passwordChangeAvailable")) passwordAvailable = s.passwordChangeAvailable === true;
     $("login-panel").hidden = true;
+    if ($("setup-panel")) $("setup-panel").hidden = true;
     $("workspace").hidden = false;
     setClass($("workspace"), "is-multi", multi);
     if (!multi && ops) $("ops-panel").hidden = false;
@@ -1190,7 +1195,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     return true;
   }
 
-  function loggedOut() {
+  function loggedOut(setupMode = false) {
     closeConfirm(false);
     clearPassword(true); passwordFlight = null; passwordAvailable = false;
     epoch++; authEpoch++; actions.clear(); pauseFlight = null;
@@ -1213,6 +1218,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     opsFlight = null; statusFlight = null;
     busy = false; state = null; vmSignature = ""; userPickedTab = false;
     stopTimer(); clearSecrets(); clearOps();
+    if ($("setup-message")) $("setup-message").textContent = "";
     for (const id of ["connection", "presence", "last-check", "active-vm", "selected-vm", "finish-state", "safety"])
       if ($(id)) $(id).textContent = "";
     $("vm")?.replaceChildren();
@@ -1220,7 +1226,8 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     $("hero-badges")?.replaceChildren();
     $("fixture-banner").hidden = true;
     $("workspace").hidden = true;
-    $("login-panel").hidden = false;
+    if ($("setup-panel")) $("setup-panel").hidden = !setupMode;
+    $("login-panel").hidden = Boolean(setupMode);
     message("");
     controls();
   }
@@ -1248,7 +1255,13 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     try {
       const r = await fetcher("/api/status");
       if (auth !== authEpoch || (multi && ticket !== epoch)) return;
-      if (r.status === 401) { loggedOut(); return; }
+      if (r.status === 401) {
+        let info = null;
+        if (typeof r.json === "function") { try { info = await r.json(); } catch {} }
+        if (auth !== authEpoch || ticket !== epoch) return;
+        loggedOut(info?.setupRequired === true);
+        return;
+      }
       if (ticket !== epoch) return;
       const s = await r.json(); if (ticket !== epoch) return;
       if (!r.ok) throw new Error();
@@ -1257,7 +1270,9 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
         multi = true; state = s;
         $("multi-panel").hidden = false; $("workspace").hidden = false;
         setClass($("workspace"), "is-multi", true);
-        $("login-panel").hidden = true; $("account-detail").hidden = !currentAccount();
+        $("login-panel").hidden = true;
+        if ($("setup-panel")) $("setup-panel").hidden = true;
+        $("account-detail").hidden = !currentAccount();
         controls();
       } else { render(s); }
       await pollOps();
@@ -2069,7 +2084,69 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   for (const name of ["create", "rename", "enable", "disable", "remove", "restore"])
     $(`account-${name}`)?.addEventListener("click", () => manageAccount(name));
 
+  async function submitInitialSetup() {
+    if (busy || !$("setup-password") || !$("setup-confirm-password")) return false;
+    let pwd = $("setup-password").value || "";
+    let confirmPwd = $("setup-confirm-password").value || "";
+    if ([...pwd].length < 8 || new TextEncoder().encode(pwd).length > 1024) {
+      if ($("setup-message")) $("setup-message").textContent = operationError("SETUP_PASSWORD_INVALID");
+      return false;
+    }
+    if (pwd !== confirmPwd) {
+      if ($("setup-message")) $("setup-message").textContent = operationError("PASSWORD_CONFIRM_MISMATCH");
+      return false;
+    }
+    const flight = {}, auth = authEpoch;
+    actions.add(flight);
+    busy = true;
+    const ticket = ++epoch;
+    let payload = JSON.stringify({ password: pwd, confirmPassword: confirmPwd });
+    pwd = "";
+    confirmPwd = "";
+    clearSecrets();
+    controls();
+    if ($("setup-message")) $("setup-message").textContent = "正在安全初始化管理密码…";
+    try {
+      const req = fetcher("/api/setup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: payload,
+      });
+      payload = "";
+      const r = await req;
+      if (auth !== authEpoch || ticket !== epoch) return false;
+      let result = null;
+      if (typeof r.json === "function") { try { result = await r.json(); } catch {} }
+      if (auth !== authEpoch || ticket !== epoch) return false;
+      if (!r.ok || !result?.ok) {
+        const msg = operationError(result?.error);
+        if ($("setup-message")) $("setup-message").textContent = msg;
+        if (result?.error === "SETUP_ALREADY_COMPLETED") {
+          loggedOut(false);
+          message(msg, "warn");
+        }
+        return false;
+      }
+      if ($("setup-message")) $("setup-message").textContent = "";
+      busy = false;
+      await refresh();
+      if (ticket === epoch && state) message("管理密码初始化完成，欢迎使用！", "ok");
+      return true;
+    } catch {
+      if (auth === authEpoch && ticket === epoch && $("setup-message")) {
+        $("setup-message").textContent = "初始化请求失败，请刷新页面核对状态。";
+      }
+      return false;
+    } finally {
+      pwd = "";
+      confirmPwd = "";
+      payload = "";
+      releaseAction(flight);
+    }
+  }
+
   $("vm").addEventListener("change", controls);
+  $("setup-form")?.addEventListener("submit", e => { e.preventDefault?.(); return submitInitialSetup(); });
   $("login-form").addEventListener("submit", e => { e.preventDefault(); return action("/api/login", { password: $("password").value }); });
   $("logout").addEventListener("click", () => { clearPassword(true); return action("/api/logout", {}, clearSecrets); });
   $("refresh").addEventListener("click", refresh);
@@ -2104,7 +2181,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   doc.addEventListener?.("visibilitychange", () => { if (doc.hidden) stopTimer(); else if (state) pollOps(); });
   controls();
   return {
-    render, renderOps, refresh, pollOps, action, control, globalControl, clearSecrets, loggedOut,
+    render, renderOps, refresh, pollOps, action, control, globalControl, clearSecrets, loggedOut, submitInitialSetup,
     saveAndCheck, oneClickRenewCookie, passwordLogin, clearSavedCredentials, setAuthMethod,
     selectVerifyAndFinish, launchAfterOnboarding,
     pauseAndSwitchMode, pauseAndApplyPolicy, setTab,

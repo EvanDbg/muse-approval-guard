@@ -23,6 +23,51 @@
       </div>
     </div>
 
+    <!-- 首次启动初始化管理密码卡片 -->
+    <section id="setup-panel" class="auth-shell" hidden>
+      <div class="auth-card card">
+        <div class="auth-hero">
+          <div class="app-squircle" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 21.5s7.5-3.8 7.5-9.5V5.4L12 2.5 4.5 5.4V12c0 5.7 7.5 9.5 7.5 9.5z" />
+              <path d="m8.8 12.1 2.2 2.2 4.3-4.5" />
+            </svg>
+          </div>
+          <h1>初始化 Muse 审批守卫</h1>
+          <p class="auth-subtitle">
+            首次启动请设置本控制台的管理密码（最低 8 位字符）。<br />此密码仅用于登录本管理后台（非 Muse 账号密码），设置后持久化保存且不可重复初始化。
+          </p>
+        </div>
+
+        <form id="setup-form" class="auth-form">
+          <label for="setup-password">初始管理密码（至少 8 位字符）</label>
+          <input
+            id="setup-password"
+            type="password"
+            autocomplete="new-password"
+            minlength="8"
+            maxlength="1024"
+            placeholder="输入初始管理密码（至少 8 位）"
+            required
+          />
+          <label for="setup-confirm-password">确认管理密码</label>
+          <input
+            id="setup-confirm-password"
+            type="password"
+            autocomplete="new-password"
+            minlength="8"
+            maxlength="1024"
+            placeholder="再次输入以确认"
+            required
+          />
+          <p id="setup-message" class="modal-feedback" role="status" aria-live="polite"></p>
+          <button id="setup-button" class="btn-primary btn-block" type="submit">完成初始化并进入控制台</button>
+        </form>
+
+        <p class="auth-caption">密码仅以 scrypt 哈希保存在持久化目录（0600） · 请妥善保管</p>
+      </div>
+    </section>
+
     <!-- Apple ID 风格登录卡片 -->
     <section id="login-panel" class="auth-shell">
       <div class="auth-card card">

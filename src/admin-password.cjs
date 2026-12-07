@@ -58,15 +58,85 @@ function persistPassword(file, expected, replacement) {
   }
 }
 
+const SETUP_MIN_PASSWORD_LENGTH = 8;
+
+function createInitialPassword(file, replacement) {
+  let fd, directory;
+  try {
+    const target = path.resolve(file), parent = path.dirname(target);
+    fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+    if (fs.realpathSync(parent) !== parent) throw new Error("unsafe parent");
+    directory = fs.openSync(parent, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+    const parentStat = fs.fstatSync(directory);
+    if (!parentStat.isDirectory() || (parentStat.mode & 0o022)) throw new Error("unsafe directory");
+    fd = fs.openSync(
+      target,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+      0o600,
+    );
+    fs.fchmodSync(fd, 0o600);
+    fs.writeFileSync(fd, JSON.stringify(validateHash(replacement)) + "\n");
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    fs.fsyncSync(directory);
+  } catch (e) {
+    if (e?.code === "EEXIST") throw fault("SETUP_ALREADY_COMPLETED");
+    throw fault("ADMIN_AUTH_WRITE_FAILED");
+  } finally {
+    try { if (fd !== undefined) fs.closeSync(fd); }
+    finally { if (directory !== undefined) fs.closeSync(directory); }
+  }
+}
+
 class AdminPassword {
-  constructor(authFile, authorities, limiter) {
+  constructor(authFile, authorities, limiter, onInitialized = null) {
     this.file = typeof authFile === "string" && authFile ? authFile : null;
     this.authorities = authorities;
     this.limiter = limiter;
+    this.onInitialized = onInitialized;
     this.busy = false;
     this.blocked = false;
   }
   get available() { return !!this.file && !this.blocked; }
+  async setup(input) {
+    if (!this.file) throw fault("PASSWORD_CHANGE_UNAVAILABLE");
+    if (this.blocked) throw fault("ADMIN_AUTH_WRITE_FAILED");
+    if (this.busy) throw fault("PASSWORD_CHANGE_BUSY");
+    for (const { auth } of this.authorities.values()) {
+      if (!auth.setupRequired) throw fault("SETUP_ALREADY_COMPLETED");
+    }
+    if (fs.existsSync(this.file)) throw fault("SETUP_ALREADY_COMPLETED");
+    if (
+      typeof input?.password !== "string" ||
+      [...input.password].length < SETUP_MIN_PASSWORD_LENGTH ||
+      Buffer.byteLength(input.password) > 1024
+    )
+      throw fault("SETUP_PASSWORD_INVALID");
+    if (input.confirmPassword !== input.password) throw fault("PASSWORD_CONFIRM_MISMATCH");
+    if (this.limiter.inflight >= 2) throw fault("RATE_LIMIT");
+    this.busy = true;
+    this.limiter.inflight++;
+    let replacement;
+    try {
+      replacement = await hashPassword(input.password);
+    } finally {
+      this.limiter.inflight--;
+    }
+    try {
+      createInitialPassword(this.file, replacement);
+      this.onInitialized?.(replacement);
+      for (const { auth } of this.authorities.values()) auth.invalidate(replacement);
+      return replacement;
+    } catch (e) {
+      if (e?.code === "SETUP_ALREADY_COMPLETED") throw e;
+      this.blocked = true;
+      for (const { auth } of this.authorities.values()) auth.invalidate();
+      throw fault("ADMIN_AUTH_WRITE_FAILED");
+    } finally {
+      this.busy = false;
+    }
+  }
   async change(auth, id, session, input, remote) {
     if (!this.file) throw fault("PASSWORD_CHANGE_UNAVAILABLE");
     if (this.blocked) throw fault("ADMIN_AUTH_WRITE_FAILED");
@@ -106,4 +176,4 @@ class AdminPassword {
     } finally { this.busy = false; }
   }
 }
-module.exports = { AdminPassword };
+module.exports = { AdminPassword, SETUP_MIN_PASSWORD_LENGTH };

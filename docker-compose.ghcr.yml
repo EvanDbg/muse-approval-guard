@@ -1,0 +1,30 @@
+name: muse-approval-guard
+services:
+  guardian:
+    image: ghcr.io/evandbg/muse-approval-guard:latest
+    container_name: muse-approval-guard
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 512m
+    ports:
+      # 如仅本机访问后接 HTTPS 反代，可改为 "127.0.0.1:8789:8789"
+      - "8789:8789"
+    environment:
+      # 可选：挂载 HTTPS 反向代理时可填入精确域名列表启用严格 HTTPS 模式；留空则允许本机/局域网 HTTP 与反代 HTTPS 自动适配
+      # MUSE_ADMIN_ORIGINS: '["https://muse-guard.example.com"]'
+      MUSE_NOTIFICATION_POLICY: cookie_once
+    volumes:
+      # 单卷持久化：管理密码哈希、登录会话、默认配置、账号凭据/Cookie 与 SQLite 归档全部自动落盘在此
+      - muse_guard_data:/app/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  muse_guard_data:

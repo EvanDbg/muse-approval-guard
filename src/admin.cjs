@@ -3,10 +3,11 @@ const http = require("node:http"),
   fs = require("node:fs"),
   path = require("node:path");
 const { AdminAuth, AdminSessionStore } = require("./admin-auth.cjs");
-const { AdminPassword } = require("./admin-password.cjs");
+const { AdminPassword, SETUP_MIN_PASSWORD_LENGTH } = require("./admin-password.cjs");
 const { AgentAuth, loadTokenFile } = require("./agent-auth.cjs");
 const { fault, readJSON } = require("./state.cjs");
-const COOKIE = "__Host-muse_admin";
+const STRICT_COOKIE = "__Host-muse_admin";
+const FLEX_COOKIE = "muse_admin";
 const securityHeaders = {
   "Content-Security-Policy":
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'",
@@ -48,6 +49,28 @@ function validatedOrigins(origin, origins) {
     throw fault("ADMIN_CONFIG_INVALID");
   return origins.map(parseOrigin);
 }
+function validFlexibleHost(host) {
+  if (typeof host !== "string" || !host.length || host.length > 255) return false;
+  if (!/^[a-z0-9.\[\]:-]+$/i.test(host) || host.includes("..")) return false;
+  try {
+    const u = new URL(`http://${host}`);
+    return u.host.toLowerCase() === host.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+function matchesFlexibleOrigin(originHeader, hostHeader) {
+  if (typeof originHeader !== "string" || typeof hostHeader !== "string") return false;
+  let u;
+  try {
+    u = new URL(originHeader);
+  } catch {
+    return false;
+  }
+  if (!["http:", "https:"].includes(u.protocol)) return false;
+  if (u.origin !== originHeader || u.username || u.password || u.search || u.hash) return false;
+  return u.host.toLowerCase() === hostHeader.toLowerCase();
+}
 function adminEnvironment(env = process.env) {
   if (
     env.MUSE_ADMIN_ENABLED === undefined ||
@@ -55,27 +78,43 @@ function adminEnvironment(env = process.env) {
   )
     return null;
   if (env.MUSE_ADMIN_ENABLED !== "true") throw fault("ADMIN_CONFIG_INVALID");
+  const flexibleOrigins =
+    env.MUSE_ADMIN_ORIGIN === undefined &&
+    (env.MUSE_ADMIN_ORIGINS === undefined || env.MUSE_ADMIN_ORIGINS.trim() === "" || env.MUSE_ADMIN_ORIGINS.trim().toLowerCase() === "auto");
   let origins;
-  if (env.MUSE_ADMIN_ORIGINS !== undefined) {
-    try { origins = JSON.parse(env.MUSE_ADMIN_ORIGINS); }
-    catch { throw fault("ADMIN_CONFIG_INVALID"); }
+  if (!flexibleOrigins) {
+    if (env.MUSE_ADMIN_ORIGINS !== undefined) {
+      try { origins = JSON.parse(env.MUSE_ADMIN_ORIGINS); }
+      catch { throw fault("ADMIN_CONFIG_INVALID"); }
+    }
+    validatedOrigins(env.MUSE_ADMIN_ORIGIN, origins);
   }
-  validatedOrigins(env.MUSE_ADMIN_ORIGIN, origins);
   const port = Number(env.MUSE_ADMIN_PORT || 8789);
   if (!Number.isInteger(port) || port < 1 || port > 65535)
     throw fault("ADMIN_CONFIG_INVALID");
+  const dataDir = env.MUSE_DATA_DIR || "/app/data";
+  const secretsDir = env.MUSE_SECRETS_DIR || "/app/secrets";
+  const legacyAuthFile = path.join(secretsDir, "admin-auth.json");
+  const authFile =
+    env.MUSE_ADMIN_AUTH_FILE ||
+    (fs.existsSync(legacyAuthFile) ? legacyAuthFile : path.join(dataDir, "admin-auth.json"));
+  const authExists = fs.existsSync(authFile);
+  const sessionsFile = env.MUSE_ADMIN_SESSIONS_FILE || path.join(dataDir, "admin-sessions.json");
+  const dataAgentToken = path.join(dataDir, "agent-api-token.json");
+  const secretAgentToken = path.join(secretsDir, "agent-api-token.json");
+  const agentTokenFile =
+    env.MUSE_AGENT_TOKEN_FILE ||
+    (fs.existsSync(dataAgentToken) ? dataAgentToken : fs.existsSync(secretAgentToken) ? secretAgentToken : undefined);
+  const sessionTtlMs = env.MUSE_ADMIN_SESSION_TTL_MS ? Number(env.MUSE_ADMIN_SESSION_TTL_MS) : undefined;
   return {
-    ...(origins === undefined ? { origin: env.MUSE_ADMIN_ORIGIN } : { origins }),
+    ...(flexibleOrigins ? { flexibleOrigins: true } : origins === undefined ? { origin: env.MUSE_ADMIN_ORIGIN } : { origins }),
     host: env.MUSE_ADMIN_HOST || "127.0.0.1",
     port,
-    authFile: env.MUSE_ADMIN_AUTH_FILE ||
-      path.join(env.MUSE_SECRETS_DIR || "/app/secrets", "admin-auth.json"),
-    ...(env.MUSE_ADMIN_SESSIONS_FILE ? { sessionsFile: env.MUSE_ADMIN_SESSIONS_FILE } : {}),
-    ...(env.MUSE_AGENT_TOKEN_FILE ? { agentTokenFile: env.MUSE_AGENT_TOKEN_FILE } : {}),
-    auth: readJSON(
-      env.MUSE_ADMIN_AUTH_FILE ||
-        path.join(env.MUSE_SECRETS_DIR || "/app/secrets", "admin-auth.json"),
-    ),
+    authFile,
+    sessionsFile,
+    ...(agentTokenFile ? { agentTokenFile } : {}),
+    ...(Number.isSafeInteger(sessionTtlMs) && sessionTtlMs >= 60000 ? { sessionTtlMs } : {}),
+    ...(authExists ? { auth: readJSON(authFile) } : { auth: null, allowSetup: true }),
   };
 }
 function body(req, timeoutMs) {
@@ -123,13 +162,13 @@ function body(req, timeoutMs) {
       finish(fault("BODY_LIMIT"));
   });
 }
-function sessionId(req) {
+function sessionId(req, cookieName) {
   const values = (req.headers.cookie || "")
     .split(";")
     .map((x) => x.trim())
-    .filter((x) => x.startsWith(COOKIE + "="));
+    .filter((x) => x.startsWith(cookieName + "="));
   if (values.length !== 1) return "";
-  const id = values[0].slice(COOKIE.length + 1);
+  const id = values[0].slice(cookieName.length + 1);
   return /^[a-f0-9]{64}$/.test(id) ? id : "";
 }
 function shape(value, keys) {
@@ -139,6 +178,8 @@ function shape(value, keys) {
 async function createAdmin({
   origin,
   origins,
+  flexibleOrigins = false,
+  allowSetup = false,
   host = "127.0.0.1",
   port = 8789,
   auth: material,
@@ -154,21 +195,55 @@ async function createAdmin({
   sessionTtlMs,
   bodyTimeoutMs = 5000,
 }) {
-  const configured = validatedOrigins(origin, origins);
+  const configured = flexibleOrigins ? [] : validatedOrigins(origin, origins);
+  const cookieName = flexibleOrigins ? FLEX_COOKIE : STRICT_COOKIE;
   const limiter = { inflight: 0 };
   const sessionStore = sessionsFile ? new AdminSessionStore(sessionsFile) : null;
   const resolvedAgentMaterial = agentAuth || (agentTokenFile ? loadTokenFile(agentTokenFile) : null);
   const agentVerifier = resolvedAgentMaterial ? new AgentAuth(resolvedAgentMaterial, { clock }) : null;
+  let currentMaterial = material;
   const authorities = new Map(configured.map(url => [url.host, {
     origin: url.origin,
-    auth: new AdminAuth(material, { clock, sessionTtlMs, limiter,
+    auth: new AdminAuth(currentMaterial, { clock, sessionTtlMs, limiter,
       sessionStore,
       authorityKey: url.host,
+      allowSetup,
       maxSessions: Math.floor(128 / configured.length),
       maxFailures: Math.floor(256 / configured.length) }),
     controlTimes: [],
   }]));
-  const password = new AdminPassword(authFile, authorities, limiter);
+  // Validate material eagerly in flexibleOrigins mode when setup is not enabled.
+  if (flexibleOrigins && !(currentMaterial === null && allowSetup)) {
+    new AdminAuth(currentMaterial, { clock, sessionTtlMs, limiter });
+  }
+  function resolveScope(hostHeader) {
+    if (!flexibleOrigins) return authorities.get(hostHeader);
+    if (!validFlexibleHost(hostHeader)) return null;
+    const key = hostHeader.toLowerCase();
+    let scope = authorities.get(key);
+    if (!scope) {
+      if (authorities.size >= 16) return null;
+      scope = {
+        origin: null,
+        auth: new AdminAuth(currentMaterial, {
+          clock,
+          sessionTtlMs,
+          limiter,
+          sessionStore,
+          authorityKey: key,
+          allowSetup: currentMaterial === null && allowSetup,
+          maxSessions: 32,
+          maxFailures: 64,
+        }),
+        controlTimes: [],
+      };
+      authorities.set(key, scope);
+    }
+    return scope;
+  }
+  const password = new AdminPassword(authFile, authorities, limiter, (replacement) => {
+    currentMaterial = replacement;
+  });
   const now = clock || Date.now;
   const actions = ["pause", "resume", "observe", "approve", "policy_once", "policy_retry", "reset-login-breaker", "check", "archive", "test-notification", "notifications_on", "notifications_off", "clear-alert-history", "auto_relogin_on", "auto_relogin_off"];
   const accountActions = [...actions, "enable", "disable", "restore"];
@@ -210,12 +285,21 @@ async function createAdmin({
           if (name === "host") hosts++;
           if (name === "origin") originHeaders++;
         }
-        const scope = authorities.get(req.headers.host);
-        if (hosts !== 1 || originHeaders > 1 || !scope ||
-            (originHeaders && req.headers.origin !== scope.origin))
+        const scope = resolveScope(req.headers.host);
+        const validOrigin = !originHeaders
+          ? true
+          : flexibleOrigins
+            ? matchesFlexibleOrigin(req.headers.origin, req.headers.host)
+            : req.headers.origin === scope?.origin;
+        if (hosts !== 1 || originHeaders > 1 || !scope || !validOrigin)
           throw fault("FORBIDDEN");
         const { auth } = scope;
         const credentialEpoch = auth.epoch;
+        const useSecureCookie = !flexibleOrigins ||
+          (typeof req.headers.origin === "string" && req.headers.origin.startsWith("https://")) ||
+          String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase() === "https";
+        const buildCookieHeader = (val, maxAge) =>
+          `${cookieName}=${val}; Path=/; ${useSecureCookie ? "Secure; " : ""}HttpOnly; SameSite=Strict; Max-Age=${maxAge}`;
         if (
           !req.url.startsWith("/") ||
           req.url.includes("?") ||
@@ -310,28 +394,38 @@ async function createAdmin({
           send(200, out);
           return;
         }
-        const id = sessionId(req),
+        if (req.method === "GET" && req.url === "/api/setup/status") {
+          send(200, { setupRequired: auth.setupRequired, minPasswordLength: SETUP_MIN_PASSWORD_LENGTH });
+          return;
+        }
+        const id = sessionId(req, cookieName),
           session = auth.get(id);
         const cookieMaxAge = Math.max(1, Math.floor(auth.ttl / 1000));
         const slideCookie = () => {
           if (!session?.cookieNeedsRefresh) return {};
           session.cookieNeedsRefresh = false;
-          return { "Set-Cookie": `${COOKIE}=${id}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${cookieMaxAge}` };
+          return { "Set-Cookie": buildCookieHeader(id, cookieMaxAge) };
         };
+        if (req.method === "GET" && req.url === "/api/status") {
+          if (auth.setupRequired) {
+            send(401, { error: "SETUP_REQUIRED", setupRequired: true, minPasswordLength: SETUP_MIN_PASSWORD_LENGTH });
+            return;
+          }
+          if (!session) throw fault("UNAUTHORIZED");
+          send(200, { ...controller.status(), csrfToken: session.csrf, passwordChangeAvailable: password.available }, slideCookie());
+          return;
+        }
         if (accounts && req.method === "GET" && req.url === "/api/accounts") {
+          if (auth.setupRequired) throw fault("SETUP_REQUIRED");
           if (!session) throw fault("UNAUTHORIZED");
           send(200, accounts.snapshot(), slideCookie());
           return;
         }
         if (req.method === "GET" && req.url === "/api/ops") {
+          if (auth.setupRequired) throw fault("SETUP_REQUIRED");
           if (!session) throw fault("UNAUTHORIZED");
           if (!operations) throw fault("NOT_READY");
           send(200, operations.snapshot(), slideCookie());
-          return;
-        }
-        if (req.method === "GET" && req.url === "/api/status") {
-          if (!session) throw fault("UNAUTHORIZED");
-          send(200, { ...controller.status(), csrfToken: session.csrf, passwordChangeAvailable: password.available }, slideCookie());
           return;
         }
         const accountRoute = accounts && /^\/api\/accounts\/(default|[a-f0-9]{32})\/(session|check|select-vm|finish|label|control|remove|credentials-login|credentials-clear)$/.exec(req.url);
@@ -339,6 +433,7 @@ async function createAdmin({
         if (
           req.method !== "POST" ||
           (!accountRoute && !accountCreate && ![
+            "/api/setup",
             "/api/login",
             "/api/logout",
             "/api/admin/password",
@@ -354,7 +449,10 @@ async function createAdmin({
           send(404, { error: "NOT_FOUND" });
           return;
         }
-        if (req.headers.origin !== scope.origin) throw fault("FORBIDDEN");
+        const postOriginOk = flexibleOrigins
+          ? matchesFlexibleOrigin(req.headers.origin, req.headers.host)
+          : req.headers.origin === scope.origin;
+        if (!postOriginOk) throw fault("FORBIDDEN");
         if (
           !/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(
             req.headers["content-type"] || "",
@@ -362,6 +460,17 @@ async function createAdmin({
           req.headers["content-encoding"]
         )
           throw fault("CONTENT_TYPE");
+        if (req.url === "/api/setup") {
+          if (!auth.setupRequired) throw fault("SETUP_ALREADY_COMPLETED");
+          const input = await body(req, bodyTimeoutMs);
+          shape(input, ["password", "confirmPassword"]);
+          if (Object.keys(input).length !== 2) throw fault("BAD_REQUEST");
+          await password.setup(input);
+          const created = auth.createSession();
+          send(200, { ok: true }, { "Set-Cookie": buildCookieHeader(created.id, cookieMaxAge) });
+          return;
+        }
+        if (auth.setupRequired) throw fault("SETUP_REQUIRED");
         if (req.url !== "/api/login") {
           if (!session) throw fault("UNAUTHORIZED");
           if (req.headers["x-csrf-token"] !== session.csrf)
@@ -384,7 +493,7 @@ async function createAdmin({
             200,
             { ok: true },
             {
-              "Set-Cookie": `${COOKIE}=${created.id}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${cookieMaxAge}`,
+              "Set-Cookie": buildCookieHeader(created.id, cookieMaxAge),
             },
           );
           return;
@@ -394,7 +503,7 @@ async function createAdmin({
           if (Object.keys(input).length !== 3) throw fault("BAD_REQUEST");
           await password.change(auth, id, session, input, req.socket.remoteAddress || "unknown");
           send(200, { ok: true, reauthenticate: true }, {
-            "Set-Cookie": `${COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`,
+            "Set-Cookie": buildCookieHeader("", 0),
           });
           return;
         }
@@ -405,7 +514,7 @@ async function createAdmin({
             200,
             { ok: true },
             {
-              "Set-Cookie": `${COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`,
+              "Set-Cookie": buildCookieHeader("", 0),
             },
           );
           return;
@@ -513,6 +622,9 @@ async function createAdmin({
       } catch (e) {
         const codes = {
           UNAUTHORIZED: 401,
+          SETUP_REQUIRED: 503,
+          SETUP_ALREADY_COMPLETED: 409,
+          SETUP_PASSWORD_INVALID: 400,
           CURRENT_PASSWORD_INVALID: 403,
           PASSWORD_CONFIRM_MISMATCH: 400,
           PASSWORD_INVALID: 400,
