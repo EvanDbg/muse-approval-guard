@@ -98,7 +98,11 @@ function adminEnvironment(env = process.env) {
   const authFile =
     env.MUSE_ADMIN_AUTH_FILE ||
     (fs.existsSync(legacyAuthFile) ? legacyAuthFile : path.join(dataDir, "admin-auth.json"));
+  const allowSetup =
+    env.MUSE_ADMIN_ALLOW_SETUP === "true" ||
+    (flexibleOrigins && env.MUSE_ADMIN_ALLOW_SETUP !== "false");
   const authExists = fs.existsSync(authFile);
+  if (!authExists && !allowSetup) readJSON(authFile);
   const sessionsFile = env.MUSE_ADMIN_SESSIONS_FILE || path.join(dataDir, "admin-sessions.json");
   const dataAgentToken = path.join(dataDir, "agent-api-token.json");
   const secretAgentToken = path.join(secretsDir, "agent-api-token.json");

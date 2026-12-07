@@ -27,6 +27,7 @@ ENV NODE_ENV=production \
     MUSE_SECRETS_DIR=/app/secrets \
     MUSE_MULTI_ACCOUNT=true \
     MUSE_ADMIN_ENABLED=true \
+    MUSE_ADMIN_ALLOW_SETUP=true \
     MUSE_ADMIN_HOST=0.0.0.0 \
     MUSE_ADMIN_PORT=8789 \
     MUSE_NOTIFICATION_POLICY=cookie_once
