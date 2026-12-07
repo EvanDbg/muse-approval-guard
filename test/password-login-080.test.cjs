@@ -388,6 +388,65 @@ test("080 multi-service credentials-login, wrong-VM protection, auto_relogin tog
   assert.equal(acctCleared.ops.credentials.autoRelogin, false);
 });
 
+test("082 credentials-login surfaces CAPTCHA when post-login onboarding check hits checkpointRequired", async (t) => {
+  const dataDir = makeDir("m82d-");
+  const secretsDir = makeDir("m82s-");
+  t.after(() => {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    fs.rmSync(secretsDir, { recursive: true, force: true });
+  });
+
+  const adminPassword = "AdminTestPassword#2026";
+  const adminAuthFile = path.join(secretsDir, "admin-auth.json");
+  const adminMaterial = await hashPassword(adminPassword);
+  atomicJSON(adminAuthFile, adminMaterial);
+
+  const svc = await startMultiService({
+    dataDir,
+    secretsDir,
+    config: parseConfig({ intervalMs: 60000 }),
+    onboardingCheck: async () => {
+      const e = new Error("CAPTCHA");
+      e.code = "CAPTCHA";
+      throw e;
+    },
+    clientFactory: async () => ({ list: async () => ({ pending: [] }), close: () => {} }),
+    providerOptions: {
+      loginImpl: async (_cred, cookies, guard) => {
+        guard.begin();
+        cookies.rotate(["hatch_sess=fresh-checkpoint-cookie"]);
+        guard.success();
+      },
+    },
+    admin: {
+      origins: [ORIGIN],
+      host: "127.0.0.1",
+      port: 0,
+      auth: adminMaterial,
+      authFile: adminAuthFile,
+    },
+  });
+  t.after(async () => { await svc.stop(); });
+
+  const port = svc.admin.address().port;
+  const loginRes = await reqJson(port, "POST", "/api/login", { Origin: ORIGIN }, { password: adminPassword });
+  const cookieHeader = loginRes.headers["set-cookie"][0].split(";")[0];
+  const statusRes = await reqJson(port, "GET", "/api/status", { Cookie: cookieHeader });
+  const authHeaders = { Origin: ORIGIN, Cookie: cookieHeader, "X-CSRF-Token": statusRes.body.csrfToken };
+
+  const created = await reqJson(port, "POST", "/api/accounts", authHeaders, { label: "检查点测试号" });
+  const acctId = created.body.accountId;
+
+  const cpRes = await reqJson(port, "POST", `/api/accounts/${acctId}/credentials-login`, authHeaders, {
+    email: "checkpoint@example.com",
+    password: "ValidPassword!123",
+    save: true,
+    autoRelogin: true,
+  });
+  assert.equal(cpRes.status, 409);
+  assert.equal(cpRes.body.error, "CAPTCHA");
+});
+
 test("080 UI password login wipes inputs, handles 401 NO_MATCH without logout, shows Launch Card on autoBound, and toggles auto-relogin", async () => {
   const nodes = new Map();
   class El {

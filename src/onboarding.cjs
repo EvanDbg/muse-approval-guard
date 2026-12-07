@@ -137,6 +137,7 @@ class Onboarding {
     this.activate = activate;
     this.activationGuard = activationGuard;
     this.onStorageFault = onStorageFault;
+    this.lastCheckError = null;
     this.doc = fs.existsSync(this.file)
       ? readJSON(this.file)
       : { version: 1, revision: 0, draft: null, active: null };
@@ -246,7 +247,9 @@ class Onboarding {
           lastCheck: Date.now(),
           finished: false,
         };
+        this.lastCheckError = null;
       } catch (e) {
+        this.lastCheckError = typeof e?.code === "string" ? e.code : "COOKIE_CHECK_FAILED";
         storageError = ["STATE_WRITE_FAILED", "STATE_INVALID"].includes(e.code);
         const cookie = Object.hasOwn(e, "onboardingCookie")
           ? e.onboardingCookie

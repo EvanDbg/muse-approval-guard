@@ -923,8 +923,8 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       }
       if (showBoundCard && $("bound-device-sub")) {
         $("bound-device-sub").textContent = s.paused
-          ? "会话已绑定。需要换新 Cookie 时点击右侧，系统将自动完成校验与原 VM 续期。"
-          : "会话正在运行。如需更换 Cookie，点击右侧即可自动安全暂停、换新并引导恢复。";
+          ? "会话已绑定。需要重新登录或更换 Cookie 时点击右侧，系统将自动完成校验与原 VM 续期。"
+          : "会话正在运行。如需重新登录或更换 Cookie，点击右侧即可自动安全暂停、续期并引导恢复。";
       }
       if ($("toggle-rebind-wizard")) {
         $("toggle-rebind-wizard").textContent = (rebindExpanded || renewal) ? "收起更新面板" : "更新登录 / Cookie…";
@@ -940,7 +940,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
         const isRenew = launchPrompt?.kind === "renew" || (renewMode && !launchPrompt);
         const recommendApprove = launchPrompt ? launchPrompt.recommendApprove : true;
         if ($("launch-card-title")) {
-          $("launch-card-title").textContent = isRenew ? "Cookie 已更新并完成校验" : "账号会话接入已完成";
+          $("launch-card-title").textContent = isRenew ? "登录会话已更新并完成校验" : "账号会话接入已完成";
         }
         if ($("launch-card-desc")) {
           const vmLabel = launchPrompt?.vmName || (s.activeVM ? short(s.activeVM.name || s.activeVM.id) : "目标工作 VM");
@@ -975,17 +975,17 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       } else if (multi && a && !a.enabled) {
         show = true; tone = "warn"; bannerAction = "enable";
         title = "此账号已停用";
-        desc = "后台轮询与保活已停止；你可以直接启用，或前往「会话与 Cookie」一键更新 Cookie（将自动启用）。";
+        desc = "后台轮询与保活已停止；你可以直接启用，或前往「登录与会话」重新登录（将自动启用）。";
         btnText = "启用账号";
       } else if ((ops || multi) && activeTab !== "onboarding" && broken) {
         show = true; tone = "danger"; bannerAction = "goto-renew";
-        title = "当前 Muse 会话已失效，请更新 Cookie";
-        desc = "粘贴新的 hatch_sess 后点击「一键更新 Cookie」，系统将自动完成环境准备与原 VM 重新绑定。";
-        btnText = "立即更新 Cookie →";
+        title = "当前 Muse 会话已失效，请重新登录";
+        desc = "在「登录与会话」输入邮箱密码（推荐自动保活）或手动粘贴 Cookie，系统将自动完成原 VM 重新绑定。";
+        btnText = "立即更新登录 →";
       } else if ((ops || multi) && activeTab !== "onboarding" && !bound) {
         show = true; tone = "info"; bannerAction = "goto-onboard";
         title = "此账号尚未完成会话接入";
-        desc = "按 3 步引导粘贴 Cookie 并选定工作 VM，即可一键启动运行。";
+        desc = "输入 Muse 邮箱密码（或粘贴 Cookie）并选定工作 VM，即可一键启动运行。";
         btnText = "开始接入 →";
       } else if (multi && accounts?.globalPaused) {
         show = true; tone = "warn"; bannerAction = "global-resume";
@@ -1302,7 +1302,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
         route.endsWith("/session") ? "Cookie 已保存，输入已清空。" :
         route.endsWith("/select-vm") ? "已选择目标 VM。" :
         route.endsWith("/finish") ? "接入完成，当前安全保持观察模式且已暂停。" :
-        createdId ? "新账号已创建，请粘贴 Muse Cookie 开始第 1 步接入。" :
+        createdId ? "新账号已创建，请输入 Muse 邮箱密码（或粘贴 Cookie）开始第 1 步接入。" :
         actionName === "notifications_off" ? (root ? "已关闭全局 Telegram 自动推送，告警仅在后台记录。" : "已关闭当前账号 Telegram 自动推送，告警仅在后台记录。") :
         actionName === "notifications_on" ? (root ? "已开启全局 Telegram 自动推送。" : "已开启当前账号 Telegram 自动推送。") :
         actionName === "auto_relogin_on" ? "已开启邮箱密码自动重登保活。" :

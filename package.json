@@ -1,8 +1,8 @@
 {
   "name": "muse-approval-guard",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "private": true,
-  "description": "Fail-closed standalone Muse approval service",
+  "description": "Multi-account Muse approval guard with native email/password auto-relogin, Cookie fallback, and Agent API",
   "type": "commonjs",
   "engines": {
     "node": ">=22.13.0 <23"

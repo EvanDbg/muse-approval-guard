@@ -151,11 +151,11 @@
               <div id="hero-badges" class="badge-group"></div>
             </div>
 
-            <!-- 智能状态行动横幅（原地启用/恢复/更新 Cookie/解除全局暂停） -->
+            <!-- 智能状态行动横幅（原地启用/恢复/更新登录/解除全局暂停） -->
             <div id="onboarding-guide-callout" class="apple-banner apple-banner-blue" data-tone="info" hidden>
               <div class="apple-banner-body">
                 <strong id="onboarding-callout-title">此账号尚未完成会话接入</strong>
-                <span id="onboarding-callout-desc">按 3 步引导粘贴 Cookie 并选定工作 VM，即可一键启动运行。</span>
+                <span id="onboarding-callout-desc">使用邮箱密码登录（或导入 Cookie）并选定工作 VM，即可一键启动运行。</span>
               </div>
               <button id="jump-to-onboarding" class="btn-primary btn-compact" type="button">开始接入 →</button>
             </div>
@@ -167,7 +167,7 @@
                 <span id="tab-badge-overview" class="seg-pill"></span>
               </button>
               <button id="tab-btn-onboarding" class="seg-item" data-tab="onboarding" type="button">
-                <span>会话与 Cookie</span>
+                <span>登录与会话</span>
                 <span id="tab-badge-onboarding" class="seg-pill"></span>
               </button>
               <button id="tab-btn-records" class="seg-item" data-tab="records" type="button">
@@ -480,15 +480,15 @@
             </div>
           </section>
 
-          <!-- 视图 2：会话与 Cookie（一键更新 Cookie + 线性 3 步首次接入引导） -->
-          <section id="pane-onboarding" class="tab-pane" aria-label="会话与 Cookie 引导">
+          <!-- 视图 2：登录与会话（邮箱密码自动保活 + Cookie 兜底 + 线性 3 步接入引导） -->
+          <section id="pane-onboarding" class="tab-pane" aria-label="登录与会话引导">
             <!-- 线性 3 步进度指示条（Stepper） -->
             <ol id="flow-stepper" class="apple-stepper card" aria-label="接入进度">
               <li id="stepper-1" class="stepper-node is-active">
                 <span class="stepper-num">1</span>
                 <div class="stepper-text">
-                  <strong id="stepper-1-title">导入 Cookie</strong>
-                  <span id="stepper-1-desc">粘贴 hatch_sess 或拖入 JSON</span>
+                  <strong id="stepper-1-title">登录 Muse 账号</strong>
+                  <span id="stepper-1-desc">推荐邮箱密码登录，也支持粘贴 Cookie</span>
                 </div>
               </li>
               <li id="stepper-2" class="stepper-node">
@@ -522,10 +522,10 @@
                     <strong id="bound-device-name">已绑定工作 VM</strong>
                     <span id="bound-device-badge" class="badge badge-ok">已激活绑定</span>
                   </div>
-                  <p id="bound-device-sub" class="stage-subtitle">会话已绑定生效。需要更换 Cookie 时，点击右侧即可一键更新。</p>
+                  <p id="bound-device-sub" class="stage-subtitle">会话已绑定生效。需要重新登录或更换 Cookie 时，点击右侧即可一键续期。</p>
                 </div>
                 <div class="action-cluster">
-                  <button id="toggle-rebind-wizard" class="btn-primary btn-compact" type="button">更新会话 Cookie…</button>
+                  <button id="toggle-rebind-wizard" class="btn-primary btn-compact" type="button">更新登录 / Cookie…</button>
                   <button id="jump-to-overview" class="secondary btn-compact" type="button">返回运行概览</button>
                 </div>
               </div>

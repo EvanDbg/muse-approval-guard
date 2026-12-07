@@ -511,7 +511,19 @@ async function startService({
         }
         await onboarding.save(cookie);
         const checked = await onboarding.check();
-        if (checked.connection !== "connected") throw fault("COOKIE_CHECK_FAILED");
+        if (checked.connection !== "connected") {
+          const checkErrCode = onboarding.lastCheckError;
+          const passthrough = ["CAPTCHA", "REGION_NOT_SUPPORTED", "RATE_LIMIT", "HTTP_401", "HTTP_403"].includes(checkErrCode)
+            ? checkErrCode
+            : "COOKIE_CHECK_FAILED";
+          console.error(JSON.stringify({
+            event: "credentials_check_failed",
+            accountId: accountId || "default",
+            code: passthrough,
+            rawCheckError: checkErrCode || null,
+          }));
+          throw fault(passthrough);
+        }
         if (!checked.candidates.some((v) => v.id === targetVmId)) throw fault("VM_NOT_DISCOVERED");
         await onboarding.select(targetVmId, checked.revision);
         const verified = await onboarding.check();
@@ -625,7 +637,19 @@ async function startService({
         await onboarding.save(freshCookie);
         freshCookie = "";
         const checked = await onboarding.check();
-        if (checked.connection !== "connected") throw fault("COOKIE_CHECK_FAILED");
+        if (checked.connection !== "connected") {
+          const checkErrCode = onboarding.lastCheckError;
+          const passthrough = ["CAPTCHA", "REGION_NOT_SUPPORTED", "RATE_LIMIT", "HTTP_401", "HTTP_403"].includes(checkErrCode)
+            ? checkErrCode
+            : "COOKIE_CHECK_FAILED";
+          console.error(JSON.stringify({
+            event: "credentials_check_failed",
+            accountId: accountId || "default",
+            code: passthrough,
+            rawCheckError: checkErrCode || null,
+          }));
+          throw fault(passthrough);
+        }
         if (existingBoundVmId) {
           if (!checked.candidates.some((v) => v.id === existingBoundVmId)) {
             throw fault("VM_NOT_DISCOVERED");
