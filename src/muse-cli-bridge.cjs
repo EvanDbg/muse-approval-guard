@@ -6,6 +6,8 @@ const { execFile } = require("node:child_process");
 const { fault } = require("./state.cjs");
 
 const DEFAULT_BIN = "/opt/muse-cli-venv/bin/muse-cli";
+const DEFAULT_PYTHON_BIN = "/opt/muse-cli-venv/bin/python";
+const DEFAULT_SEND_SCRIPT = path.join(__dirname, "../scripts/muse-send.py");
 const ACCOUNT_ID_RE = /^(?:default|[a-f0-9]{32})$/;
 const MAX_TEXT_BYTES = 32768;
 const MAX_BUFFER_BYTES = 2 * 1024 * 1024;
@@ -292,6 +294,8 @@ function scrubLogStderr(stderr, cookieValue) {
 
 function createMuseCliBridge({
   bin = process.env.MUSE_CLI_BIN || DEFAULT_BIN,
+  pythonBin = process.env.MUSE_CLI_PYTHON || DEFAULT_PYTHON_BIN,
+  sendScript = DEFAULT_SEND_SCRIPT,
   runtimeRoot,
   maxConcurrent = 2,
   runner = defaultExecRunner,
@@ -332,21 +336,22 @@ function createMuseCliBridge({
     return next;
   }
 
-  async function execOnce(ctx, args, timeoutMs) {
+  async function execOnce(ctx, args, timeoutMs, binOverride = null) {
     const { homeDir, tmpDir } = syncAccountRuntime(
       runtimeRoot,
       ctx.accountId,
       ctx.cookieValue,
     );
     const env = buildChildEnv({ homeDir, tmpDir, vmId: ctx.vmId });
-    const res = await runner({ bin, args, env, cwd: tmpDir, timeoutMs });
+    const execBin = binOverride || bin;
+    const res = await runner({ bin: execBin, args, env, cwd: tmpDir, timeoutMs });
     if (res.exitCode !== 0 || res.spawnErrorCode || res.timedOut) {
       const code = classifyFailure(res);
       console.error(
         JSON.stringify({
           event: "muse_cli_failed",
           accountId: ctx.accountId,
-          command: args[0] || "unknown",
+          command: binOverride ? "send" : args[0] || "unknown",
           code,
           exitCode: res.exitCode,
           stderr: scrubLogStderr(res.stderr, ctx.cookieValue),
@@ -357,7 +362,7 @@ function createMuseCliBridge({
     return parseCliOutput(res.stdout);
   }
 
-  async function invoke(getContext, args, { timeoutMs = 30000 } = {}) {
+  async function invoke(getContext, args, { timeoutMs = 30000, binOverride = null } = {}) {
     let ctx = typeof getContext === "function" ? getContext() : getContext;
     if (!ctx || !ctx.accountId) throw fault("ACCOUNT_NOT_FOUND");
     if (!ctx.cookieValue) {
@@ -376,7 +381,7 @@ function createMuseCliBridge({
     return withGlobalSlot(() =>
       withAccountLock(ctx.accountId, async () => {
         try {
-          return await execOnce(ctx, args, timeoutMs);
+          return await execOnce(ctx, args, timeoutMs, binOverride);
         } catch (err) {
           if (
             err?.code === "MUSE_AUTH_EXPIRED" &&
@@ -389,7 +394,7 @@ function createMuseCliBridge({
             if (relogged && typeof getContext === "function") {
               const refreshed = getContext();
               if (refreshed?.cookieValue) {
-                return await execOnce(refreshed, args, timeoutMs);
+                return await execOnce(refreshed, args, timeoutMs, binOverride);
               }
             }
           }
@@ -472,11 +477,20 @@ function createMuseCliBridge({
     }
     const ctx = typeof getContext === "function" ? getContext() : getContext;
     const target = await resolveTarget(getContext, { thread, channel });
-    const args = ["send"];
+    const useReliableSender =
+      runner === defaultExecRunner &&
+      typeof pythonBin === "string" &&
+      typeof sendScript === "string" &&
+      fs.existsSync(pythonBin) &&
+      fs.existsSync(sendScript);
+    const args = useReliableSender ? [sendScript] : ["send"];
     if (target.threadId) args.push("--thread", target.threadId);
     args.push("--wait", String(wait), "--", text);
-    const timeoutMs = Math.min(72000, Math.max(30000, (wait + 15) * 1000));
-    const data = await invoke(getContext, args, { timeoutMs });
+    const timeoutMs = Math.min(72000, Math.max(30000, (wait + 20) * 1000));
+    const data = await invoke(getContext, args, {
+      timeoutMs,
+      binOverride: useReliableSender ? pythonBin : null,
+    });
     const reply = data && typeof data === "object" && data.reply ? data.reply : null;
     return {
       ok: true,
@@ -484,6 +498,16 @@ function createMuseCliBridge({
       thread: target.threadId,
       channelTitle: target.channelTitle,
       sent: Boolean(data && typeof data === "object" ? data.sent : true),
+      delivered: Boolean(
+        data && typeof data === "object" && "delivered" in data
+          ? data.delivered
+          : data && typeof data === "object"
+            ? data.sent
+            : true,
+      ),
+      ...(data && typeof data === "object" && Number.isFinite(data.user_seq)
+        ? { userSeq: data.user_seq }
+        : {}),
       stream: data && typeof data === "object" ? data.stream ?? null : null,
       reply,
       replyText: typeof reply?.text === "string" ? reply.text : "",
