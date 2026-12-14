@@ -336,6 +336,15 @@ test("0100 multi-account HTTP API: threads, channel-resolved send, history, cli 
   assert.equal(sendFast.json.channelTitle, "灵感收集");
   assert.equal(sendFast.json.replyText, "");
 
+  // 3b. iOS Shortcuts quirks: wait as string "0", channel with trailing newline, numeric text
+  const sendIosQuirks = await apiReq(port, "POST", "/api/agent/muse/send", {
+    token: agentToken,
+    body: { channel: "灵感收集\n", text: 12345, wait: "0" },
+  });
+  assert.equal(sendIosQuirks.status, 200);
+  assert.equal(sendIosQuirks.json.sent, true);
+  assert.equal(sendIosQuirks.json.thread, "sess-idea");
+
   // 4. Send with wait > 0 returns top-level replyText for iOS Shortcuts
   const sendWait = await apiReq(port, "POST", "/api/agent/muse/send", {
     token: agentToken,

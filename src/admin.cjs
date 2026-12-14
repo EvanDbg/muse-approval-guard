@@ -377,52 +377,105 @@ async function createAdmin({
           ) {
             throw fault("CONTENT_TYPE");
           }
-          const input = await body(req, bodyTimeoutMs);
+          let input;
+          try {
+            input = await body(req, bodyTimeoutMs);
+          } catch (e) {
+            if (multiMusePost || shortMusePost) {
+              console.error(
+                JSON.stringify({
+                  event: "agent_muse_bad_body",
+                  url: req.url,
+                  code: e?.code || "BAD_REQUEST",
+                  contentType: req.headers["content-type"] || null,
+                  contentLength: req.headers["content-length"] || null,
+                }),
+              );
+            }
+            throw e;
+          }
           if (multiMusePost || shortMusePost) {
             const museKind = multiMusePost ? multiMusePost[2] : shortMusePost[1];
             const museTargetId = multiMusePost ? multiMusePost[1] : null;
+            const badMuseReq = (reason) => {
+              console.error(
+                JSON.stringify({
+                  event: "agent_muse_bad_request",
+                  kind: museKind,
+                  reason,
+                  keys: Object.keys(input),
+                  types: Object.fromEntries(
+                    Object.entries(input).map(([k, v]) => [k, v === null ? "null" : Array.isArray(v) ? "array" : typeof v]),
+                  ),
+                }),
+              );
+              throw fault("BAD_REQUEST");
+            };
+            const coerceInt = (val, fallback) => {
+              if (val === undefined || val === null || val === "") return fallback;
+              if (typeof val === "number" && Number.isInteger(val)) return val;
+              if (typeof val === "string" && /^\s*\d+\s*$/.test(val)) return Number(val.trim());
+              return NaN;
+            };
+            const coerceBool = (val, fallback) => {
+              if (val === undefined || val === null || val === "") return fallback;
+              if (typeof val === "boolean") return val;
+              if (typeof val === "string") {
+                const s = val.trim().toLowerCase();
+                if (s === "true" || s === "1") return true;
+                if (s === "false" || s === "0") return false;
+              }
+              return null;
+            };
             if (museKind === "threads") {
               if (!agent.museThreads) { send(404, { error: "NOT_FOUND" }); return; }
-              shape(input, ["all"]);
-              if (input.all !== undefined && typeof input.all !== "boolean") throw fault("BAD_REQUEST");
+              if (Object.keys(input).some((k) => !["all"].includes(k))) badMuseReq("extra_key");
+              const all = coerceBool(input.all, false);
+              if (all === null) badMuseReq("invalid_all");
               agentVerifier.budget("read");
               const out = agent.listAccounts
-                ? await agent.museThreads(museTargetId, input)
-                : await agent.museThreads(input);
+                ? await agent.museThreads(museTargetId, { all })
+                : await agent.museThreads({ all });
               send(200, out);
               return;
             }
             if (museKind === "history") {
               if (!agent.museHistory) { send(404, { error: "NOT_FOUND" }); return; }
-              shape(input, ["thread", "channel", "limit"]);
-              if (input.thread !== undefined && input.thread !== null && typeof input.thread !== "string") throw fault("BAD_REQUEST");
-              if (input.channel !== undefined && input.channel !== null && typeof input.channel !== "string") throw fault("BAD_REQUEST");
-              if (input.limit !== undefined && !Number.isInteger(input.limit)) throw fault("BAD_REQUEST");
+              if (Object.keys(input).some((k) => !["thread", "channel", "limit"].includes(k))) badMuseReq("extra_key");
+              if (input.thread !== undefined && input.thread !== null && typeof input.thread !== "string") badMuseReq("invalid_thread");
+              if (input.channel !== undefined && input.channel !== null && typeof input.channel !== "string") badMuseReq("invalid_channel");
+              const limit = coerceInt(input.limit, 10);
+              if (!Number.isInteger(limit)) badMuseReq("invalid_limit");
               agentVerifier.budget("read");
+              const payload = { thread: input.thread, channel: input.channel, limit };
               const out = agent.listAccounts
-                ? await agent.museHistory(museTargetId, input)
-                : await agent.museHistory(input);
+                ? await agent.museHistory(museTargetId, payload)
+                : await agent.museHistory(payload);
               send(200, out);
               return;
             }
             if (museKind === "send") {
               if (!agent.museSend) { send(404, { error: "NOT_FOUND" }); return; }
-              shape(input, ["text", "thread", "channel", "wait"]);
-              if (typeof input.text !== "string") throw fault("BAD_REQUEST");
-              if (input.thread !== undefined && input.thread !== null && typeof input.thread !== "string") throw fault("BAD_REQUEST");
-              if (input.channel !== undefined && input.channel !== null && typeof input.channel !== "string") throw fault("BAD_REQUEST");
-              if (input.wait !== undefined && !Number.isInteger(input.wait)) throw fault("BAD_REQUEST");
+              if (Object.keys(input).some((k) => !["text", "message", "thread", "channel", "wait"].includes(k))) badMuseReq("extra_key");
+              const rawText = input.text !== undefined ? input.text : input.message;
+              const text = typeof rawText === "number" ? String(rawText) : rawText;
+              if (typeof text !== "string" || !text.trim().length) badMuseReq("invalid_text");
+              if (input.thread !== undefined && input.thread !== null && typeof input.thread !== "string") badMuseReq("invalid_thread");
+              if (input.channel !== undefined && input.channel !== null && typeof input.channel !== "string") badMuseReq("invalid_channel");
+              const wait = coerceInt(input.wait, 0);
+              if (!Number.isInteger(wait)) badMuseReq("invalid_wait");
               agentVerifier.budget("write");
+              const payload = { text, thread: input.thread, channel: input.channel, wait };
               const out = agent.listAccounts
-                ? await agent.museSend(museTargetId, input)
-                : await agent.museSend(input);
+                ? await agent.museSend(museTargetId, payload)
+                : await agent.museSend(payload);
               send(200, out);
               return;
             }
             if (!agent.museCli) { send(404, { error: "NOT_FOUND" }); return; }
-            shape(input, ["command", "args"]);
-            if (typeof input.command !== "string") throw fault("BAD_REQUEST");
-            if (input.args !== undefined && !Array.isArray(input.args)) throw fault("BAD_REQUEST");
+            if (Object.keys(input).some((k) => !["command", "args"].includes(k))) badMuseReq("extra_key");
+            if (typeof input.command !== "string") badMuseReq("invalid_command");
+            if (input.args !== undefined && !Array.isArray(input.args)) badMuseReq("invalid_args");
             agentVerifier.budget("write");
             const out = agent.listAccounts
               ? await agent.museCli(museTargetId, input)

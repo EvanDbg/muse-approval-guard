@@ -97,11 +97,12 @@ function validThreadId(value) {
 }
 
 function validChannelName(value) {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
   return (
-    typeof value === "string" &&
-    value.trim().length > 0 &&
-    value.length <= 128 &&
-    !/[\x00-\x1f\x7f]/.test(value)
+    trimmed.length > 0 &&
+    trimmed.length <= 128 &&
+    !/[\x00-\x1f\x7f]/.test(trimmed)
   );
 }
 
@@ -411,9 +412,10 @@ function createMuseCliBridge({
   }
 
   async function resolveTarget(getContext, { thread, channel }) {
-    if (thread !== undefined && thread !== null && thread !== "") {
-      if (!validThreadId(thread)) throw fault("BAD_REQUEST");
-      return { threadId: thread, channelTitle: null };
+    const cleanThread = typeof thread === "string" ? thread.trim() : thread;
+    if (cleanThread !== undefined && cleanThread !== null && cleanThread !== "") {
+      if (!validThreadId(cleanThread)) throw fault("BAD_REQUEST");
+      return { threadId: cleanThread, channelTitle: null };
     }
     if (channel !== undefined && channel !== null && channel !== "") {
       if (!validChannelName(channel)) throw fault("BAD_REQUEST");
