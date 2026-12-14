@@ -19,6 +19,7 @@ const { Notifications } = require("./notifications.cjs");
 const { NotificationPrefs, AlertHistory } = require("./alert-log.cjs");
 const { buildAccountCookieView } = require("./agent-api.cjs");
 const { AccountCredentials } = require("./account-credentials.cjs");
+const { createMuseCliBridge } = require("./muse-cli-bridge.cjs");
 async function probe(socket) {
   return new Promise((resolve, reject) => {
     const c = net.createConnection(socket);
@@ -98,11 +99,13 @@ async function startService({
   startPaused = false,
   activationGuard,
   controlGuard = () => {},
+  museCli = null,
+  museCliOptions = {},
 }) {
   if (admin && config.autoLogin) throw fault("ADMIN_AUTOLOGIN_FORBIDDEN");
   config = structuredClone(config);
   const gate = new Exclusive();
-  let onboarding, adminServer, session, controls, archive, notifications, alertHistory, notifPrefs, accountCreds, opsTimer, cookieStatus, renewCookie, loginWithCredentials, clearCredentials;
+  let onboarding, adminServer, session, controls, archive, notifications, alertHistory, notifPrefs, accountCreds, opsTimer, cookieStatus, renewCookie, loginWithCredentials, clearCredentials, museContext;
   let archiveMetrics = {count:0,bytes:0,approvedScopeMismatch:0,healthy:true}, archiveRows = [];
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const socket = path.join(dataDir, "control.sock");
@@ -713,6 +716,54 @@ async function startService({
       accountCreds.clear();
       return { ok: true, ops: ops() };
     };
+    const readActiveCookieValue = () => {
+      const jar = onboarding.activeCookies() || new Cookies(dataDir, path.join(secretsDir, "cookies.json"));
+      try {
+        const header = jar.header();
+        if (typeof header === "string" && header.startsWith("hatch_sess=")) {
+          return header.slice("hatch_sess=".length);
+        }
+      } catch (e) {
+        if (e?.code !== "NO_SESSION") throw e;
+      }
+      return "";
+    };
+    const tryAutoReloginForMuse = async () => {
+      if (stopped || storageFailed || engine?.stopping) return false;
+      const reloginFn = sessionOptions.relogin !== undefined ? sessionOptions.relogin : sessionRelogin;
+      if (typeof reloginFn !== "function") return false;
+      if (sessionOptions.relogin === undefined && !accountCreds?.canAutoRelogin()) return false;
+      const jar = onboarding.activeCookies() || new Cookies(dataDir, path.join(secretsDir, "cookies.json"));
+      try {
+        return await gate.run(async () => {
+          if (stopped || storageFailed || engine?.stopping) return false;
+          const ok = await reloginFn(jar);
+          if (ok) {
+            for (const vm of config.vms) engine.reset(vm);
+            try { monitor(); } catch {}
+          }
+          return Boolean(ok);
+        });
+      } catch {
+        return false;
+      }
+    };
+    museContext = () => ({
+      accountId: accountId || "default",
+      cookieValue: readActiveCookieValue(),
+      vmId: onboarding.status().activeVM?.id || config.vms[0]?.id || null,
+      tryAutoRelogin: tryAutoReloginForMuse,
+    });
+    let singleMuseBridge = museCli;
+    const getSingleMuseBridge = () => {
+      if (!singleMuseBridge) {
+        singleMuseBridge = createMuseCliBridge({
+          runtimeRoot: path.join(dataDir, "muse-cli-runtime"),
+          ...museCliOptions,
+        });
+      }
+      return singleMuseBridge;
+    };
     const singleAgent = {
       cookieStatus: () => ({ ok: true, checkedAt: clock(), account: cookieStatus() }),
       cookieCheck: async () => {
@@ -727,6 +778,22 @@ async function startService({
           resume: input.resume !== undefined ? input.resume : true,
           mode: input.mode || "preserve",
         }),
+      museThreads: (input = {}) => {
+        if (!ready) throw fault("STARTING");
+        return getSingleMuseBridge().threads(museContext, input);
+      },
+      museSend: (input = {}) => {
+        if (!ready) throw fault("STARTING");
+        return getSingleMuseBridge().send(museContext, input);
+      },
+      museHistory: (input = {}) => {
+        if (!ready) throw fault("STARTING");
+        return getSingleMuseBridge().history(museContext, input);
+      },
+      museCli: (input = {}) => {
+        if (!ready) throw fault("STARTING");
+        return getSingleMuseBridge().cli(museContext, input);
+      },
     };
     const singleController = {
       status: () => onboarding.status(),
@@ -796,6 +863,7 @@ async function startService({
     renewCookie,
     loginWithCredentials,
     clearCredentials,
+    museContext,
     admin: adminServer,
     async stop() {
       if (stopped) return;

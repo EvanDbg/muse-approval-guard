@@ -1,7 +1,7 @@
 name: muse-approval-guard
 services:
   guardian:
-    image: muse-approval-guard:0.9.0
+    image: muse-approval-guard:0.10.0
     build:
       context: .
       target: runtime
@@ -12,8 +12,8 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    pids_limit: 64
-    mem_limit: 512m
+    pids_limit: 96
+    mem_limit: 768m
     cpus: 1.00
     stop_grace_period: 30s
     environment:

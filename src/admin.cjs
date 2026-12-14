@@ -342,6 +342,20 @@ async function createAdmin({
               send(200, agent.cookieStatus(statusMatch[1]));
               return;
             }
+            if (req.url === "/api/agent/muse/threads" && agent.museThreads) {
+              agentVerifier.budget("read");
+              const out = agent.listAccounts
+                ? await agent.museThreads(null, { all: false })
+                : await agent.museThreads({ all: false });
+              send(200, out);
+              return;
+            }
+            const museThreadsMatch = agent.listAccounts && /^\/api\/agent\/accounts\/(default|[a-f0-9]{32})\/muse\/threads$/.exec(req.url);
+            if (museThreadsMatch && agent.museThreads) {
+              agentVerifier.budget("read");
+              send(200, await agent.museThreads(museThreadsMatch[1], { all: false }));
+              return;
+            }
             send(404, { error: "NOT_FOUND" });
             return;
           }
@@ -351,7 +365,9 @@ async function createAdmin({
           }
           const multiPost = agent.listAccounts && /^\/api\/agent\/accounts\/(default|[a-f0-9]{32})\/(cookie-check|cookie-renew|password-relogin)$/.exec(req.url);
           const singlePost = !agent.listAccounts && /^\/api\/agent\/(cookie-check|cookie-renew|password-relogin)$/.exec(req.url);
-          if (!multiPost && !singlePost) {
+          const multiMusePost = agent.listAccounts && /^\/api\/agent\/accounts\/(default|[a-f0-9]{32})\/muse\/(threads|send|history|cli)$/.exec(req.url);
+          const shortMusePost = /^\/api\/agent\/muse\/(threads|send|history|cli)$/.exec(req.url);
+          if (!multiPost && !singlePost && !multiMusePost && !shortMusePost) {
             send(404, { error: "NOT_FOUND" });
             return;
           }
@@ -362,6 +378,58 @@ async function createAdmin({
             throw fault("CONTENT_TYPE");
           }
           const input = await body(req, bodyTimeoutMs);
+          if (multiMusePost || shortMusePost) {
+            const museKind = multiMusePost ? multiMusePost[2] : shortMusePost[1];
+            const museTargetId = multiMusePost ? multiMusePost[1] : null;
+            if (museKind === "threads") {
+              if (!agent.museThreads) { send(404, { error: "NOT_FOUND" }); return; }
+              shape(input, ["all"]);
+              if (input.all !== undefined && typeof input.all !== "boolean") throw fault("BAD_REQUEST");
+              agentVerifier.budget("read");
+              const out = agent.listAccounts
+                ? await agent.museThreads(museTargetId, input)
+                : await agent.museThreads(input);
+              send(200, out);
+              return;
+            }
+            if (museKind === "history") {
+              if (!agent.museHistory) { send(404, { error: "NOT_FOUND" }); return; }
+              shape(input, ["thread", "channel", "limit"]);
+              if (input.thread !== undefined && input.thread !== null && typeof input.thread !== "string") throw fault("BAD_REQUEST");
+              if (input.channel !== undefined && input.channel !== null && typeof input.channel !== "string") throw fault("BAD_REQUEST");
+              if (input.limit !== undefined && !Number.isInteger(input.limit)) throw fault("BAD_REQUEST");
+              agentVerifier.budget("read");
+              const out = agent.listAccounts
+                ? await agent.museHistory(museTargetId, input)
+                : await agent.museHistory(input);
+              send(200, out);
+              return;
+            }
+            if (museKind === "send") {
+              if (!agent.museSend) { send(404, { error: "NOT_FOUND" }); return; }
+              shape(input, ["text", "thread", "channel", "wait"]);
+              if (typeof input.text !== "string") throw fault("BAD_REQUEST");
+              if (input.thread !== undefined && input.thread !== null && typeof input.thread !== "string") throw fault("BAD_REQUEST");
+              if (input.channel !== undefined && input.channel !== null && typeof input.channel !== "string") throw fault("BAD_REQUEST");
+              if (input.wait !== undefined && !Number.isInteger(input.wait)) throw fault("BAD_REQUEST");
+              agentVerifier.budget("write");
+              const out = agent.listAccounts
+                ? await agent.museSend(museTargetId, input)
+                : await agent.museSend(input);
+              send(200, out);
+              return;
+            }
+            if (!agent.museCli) { send(404, { error: "NOT_FOUND" }); return; }
+            shape(input, ["command", "args"]);
+            if (typeof input.command !== "string") throw fault("BAD_REQUEST");
+            if (input.args !== undefined && !Array.isArray(input.args)) throw fault("BAD_REQUEST");
+            agentVerifier.budget("write");
+            const out = agent.listAccounts
+              ? await agent.museCli(museTargetId, input)
+              : await agent.museCli(input);
+            send(200, out);
+            return;
+          }
           agentVerifier.budget("write");
           const actionKind = multiPost ? multiPost[2] : singlePost[1];
           const targetId = multiPost ? multiPost[1] : null;
@@ -692,6 +760,13 @@ async function createAdmin({
           ACCOUNT_STORAGE_BLOCKED: 503,
           LABEL_INVALID: 400,
           INVALID_LABEL: 400,
+          MUSE_CLI_UNAVAILABLE: 503,
+          MUSE_CLI_FAILED: 502,
+          MUSE_CLI_TIMEOUT: 504,
+          MUSE_AUTH_EXPIRED: 401,
+          CHANNEL_NOT_FOUND: 404,
+          CHANNEL_AMBIGUOUS: 409,
+          CLI_COMMAND_FORBIDDEN: 403,
         };
         const code = typeof e?.code === "string" && Object.hasOwn(codes, e.code)
           ? e.code : "REQUEST_FAILED";

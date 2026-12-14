@@ -8,8 +8,8 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    pids_limit: 64
-    mem_limit: 512m
+    pids_limit: 96
+    mem_limit: 768m
     ports:
       # 如仅本机访问后接 HTTPS 反代，可改为 "127.0.0.1:8789:8789"
       - "8789:8789"

@@ -177,6 +177,16 @@ Compose 为 `admin-auth/` 提供独立可写挂载；`config/` 和 `secrets/` �
 - `POST /api/agent/accounts/:id/cookie-renew`：回写新 `cookie`（`{ "cookie": "...", "mode": "preserve", "resume": true }`），自动校验、绑定原 VM 并按原模式恢复运行。
 - `POST /api/agent/accounts/:id/password-relogin`：触发原生密码重登（支持 `{ "useSaved": true, "mode": "preserve", "resume": true }` 或传入 `email`/`password`）。
 
+### 内置 `muse-cli` HTTP 桥接（自动复用最新 Cookie，适配 iOS 快捷指令）
+
+容器内置 [`nikships/muse-cli`](https://github.com/nikships/muse-cli)，自动复用本服务维护并自动更新的 `hatch_sess` Cookie（每个账号独立隔离于 `/app/data/muse-cli-runtime/<accountId>`，且鉴权过期时自动触发一次重登重试）：
+
+- `GET` / `POST /api/agent/muse/threads`（或 `/api/agent/accounts/:id/muse/threads`）：列出 Muse 聊天频道（`POST` 可传 `{ "all": true }` 包含已归档）。
+- `POST /api/agent/muse/send`（或 `/api/agent/accounts/:id/muse/send`）：向指定频道或主聊天发消息：
+  - Body：`{ "text": "消息内容", "channel": "频道标题", "wait": 0 }`（也可直接传 `"thread": "<session_id>"`；均省略则发往主聊天；`wait` 为 `0..60` 秒，默认 `0` 立即返回，响应含顶层 `replyText` 便于 iOS 快捷指令直接读取）。
+- `POST /api/agent/muse/history`（或 `/api/agent/accounts/:id/muse/history`）：读取指定频道聊天记录（`{ "channel": "频道标题", "limit": 10 }`）。
+- `POST /api/agent/muse/cli`（或 `/api/agent/accounts/:id/muse/cli`）：调用白名单内的 `muse-cli` 只读/管理子命令（`{ "command": "status", "args": [] }`），自动拦截交互式及本地文件写入参数。
+
 ## 数据、备份与迁移
 
 审批状态、Cookie、`muse-credentials.json`、注册表、SQLite、管理密码哈希及所有运行状态都是私有资料，绝不能进入镜像或 Git 仓库。

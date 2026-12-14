@@ -14,6 +14,7 @@ const { parseConfig } = require("./config.cjs");
 const { createAdmin } = require("./admin.cjs");
 const { NotificationPrefs } = require("./alert-log.cjs");
 const { buildAccountCookieView } = require("./agent-api.cjs");
+const { createMuseCliBridge } = require("./muse-cli-bridge.cjs");
 const REGISTRY_FILE = "registry.json",
   LIMIT = 32;
 const LEGACY_FILES = Object.freeze([
@@ -664,6 +665,31 @@ async function startMultiService(options) {
       ops: children.get(a.id)?.ops() || blockedSnapshot(),
     });
   }
+  const museBridge =
+    options.museCli ||
+    createMuseCliBridge({
+      runtimeRoot: path.join(dataDir, "muse-cli-runtime"),
+      ...(options.museCliOptions || {}),
+    });
+  function resolveMuseContextGetter(id) {
+    if (!ready) throw fault("STARTING");
+    let target;
+    if (id !== null && id !== undefined) {
+      target = account(id);
+    } else {
+      target = registry.accounts.find((x) => x.id === "default" && !x.removed);
+      if (!target) {
+        const active = registry.accounts.filter((x) => !x.removed && x.enabled);
+        if (active.length === 1) target = active[0];
+        else if (active.length === 0) throw fault("ACCOUNT_NOT_FOUND");
+        else throw fault("ACCOUNT_REQUIRED");
+      }
+    }
+    if (target.removed) throw fault("ACCOUNT_REMOVED");
+    if (!target.enabled) throw fault("ACCOUNT_DISABLED");
+    const c = child(target.id);
+    return () => c.museContext();
+  }
   const agentApi = {
     listAccounts() {
       if (!ready) throw fault("STARTING");
@@ -771,6 +797,18 @@ async function startMultiService(options) {
         checkedAt: Date.now(),
         account: accountCookieView(latest),
       };
+    },
+    museThreads(id, input = {}) {
+      return museBridge.threads(resolveMuseContextGetter(id), input);
+    },
+    museSend(id, input = {}) {
+      return museBridge.send(resolveMuseContextGetter(id), input);
+    },
+    museHistory(id, input = {}) {
+      return museBridge.history(resolveMuseContextGetter(id), input);
+    },
+    museCli(id, input = {}) {
+      return museBridge.cli(resolveMuseContextGetter(id), input);
     },
   };
   const facade = {
