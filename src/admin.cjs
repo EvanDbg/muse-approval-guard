@@ -249,7 +249,7 @@ async function createAdmin({
     currentMaterial = replacement;
   });
   const now = clock || Date.now;
-  const actions = ["pause", "resume", "observe", "approve", "policy_once", "policy_retry", "reset-login-breaker", "check", "archive", "test-notification", "notifications_on", "notifications_off", "clear-alert-history", "auto_relogin_on", "auto_relogin_off"];
+  const actions = ["pause", "resume", "observe", "approve", "policy_once", "policy_retry", "reset-login-breaker", "check", "archive", "test-notification", "notifications_on", "notifications_off", "clear-alert-history", "auto_relogin_on", "auto_relogin_off", "vm_wake_on", "vm_wake_off"];
   const accountActions = [...actions, "enable", "disable", "restore"];
   function controlBudget(scope, emergency) {
     scope.controlTimes = scope.controlTimes.filter(at => now() - at < 60000);

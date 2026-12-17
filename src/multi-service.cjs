@@ -607,6 +607,8 @@ async function startMultiService(options) {
           "notifications_on",
           "notifications_off",
           "clear-alert-history",
+          "vm_wake_on",
+          "vm_wake_off",
           "auto_relogin_on",
           "auto_relogin_off",
           "status",
@@ -836,6 +838,13 @@ async function startMultiService(options) {
         secretsDir: path.join(secretsDir, "accounts", a.id),
         notificationSecretsDir: options.notificationSecretsDir ?? secretsDir,
         notificationPrefs: notifPrefs,
+        museCli: museBridge,
+        canWake: vmId => !stopped && !storageBlocked && !registry.globalPaused &&
+          account(a.id).boundVmId === vmId,
+        notificationOptions: {
+          ...options.notificationOptions,
+          accountLabel: () => account(a.id).label,
+        },
         accountId: a.id,
         accountActive: () => {
           const cur = registry.accounts.find((x) => x.id === a.id);

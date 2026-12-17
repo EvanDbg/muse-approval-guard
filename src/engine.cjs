@@ -119,7 +119,7 @@ class Engine {
       }
     }
   }
-  async poll({ readOnly = false, allowLogin = true } = {}) {
+  async poll({ readOnly = false, allowLogin = true, onUpgradeFailure } = {}) {
     if (this.busy || this.stopping) return;
     if (this.config.vms.length && this.blockTerminal()) {
       this.lastPoll = Date.now();
@@ -133,11 +133,20 @@ class Engine {
       for (const vm of this.config.vms) {
         if (this.stopping) break;
         try {
-          const api = await this.client(
-            vm,
-            allowLogin && !readOnly && !this.store.state.paused &&
-              !(this.config.approvalStrategy === "upstream" && this.config.upstreamRetryPending),
-          );
+          let api;
+          try {
+            api = await this.client(
+              vm,
+              allowLogin && !readOnly && !this.store.state.paused &&
+                !(this.config.approvalStrategy === "upstream" && this.config.upstreamRetryPending),
+            );
+          } catch (err) {
+            if (!readOnly && !this.stopping && !this.store.state.paused &&
+                err?.code === "WS_OPEN" && [502,503,504].includes(err.upgradeStatus)) {
+              onUpgradeFailure?.(vm.id);
+            }
+            throw err;
+          }
           if (this.config.approvalStrategy === "upstream") {
             await upstreamStrategy.poll(this, vm, api, pending, readOnly);
             continue;

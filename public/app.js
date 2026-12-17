@@ -652,7 +652,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       if (!a.enabled || accounts.storageBlocked || accountStorageBlocked() || (name === "resume" && accounts.globalPaused)) return false;
     }
     if (name === "pause") return !pauseFlight;
-    if (["notifications_on", "notifications_off", "clear-alert-history"].includes(name)) {
+    if (["notifications_on", "notifications_off", "clear-alert-history", "vm_wake_on", "vm_wake_off"].includes(name)) {
       return !busy && !["STATE_WRITE_FAILED", "STATE_CORRUPT", "STATE_INVALID", "STORAGE_BLOCKED"].includes(s.reason);
     }
     if (["auto_relogin_on", "auto_relogin_off"].includes(name)) {
@@ -685,6 +685,9 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     if ($("save-and-check")) $("save-and-check").disabled = !autoReady;
     if ($("one-click-renew")) $("one-click-renew").disabled = !autoReady || !state?.activeVM?.id;
     const credConfigured = Boolean(ops?.credentials?.configured);
+    const wakeButton = $("vm-wake-toggle");
+    if (wakeButton) wakeButton.disabled = typeof ops?.vmWake?.enabled !== "boolean" ||
+      !allowed(ops.vmWake.enabled ? "vm_wake_off" : "vm_wake_on");
     const credAuto = Boolean(ops?.credentials?.autoRelogin);
     for (const id of ["muse-email", "muse-password"]) if ($(id)) $(id).disabled = !autoReady;
     if ($("password-login-btn")) $("password-login-btn").disabled = !autoReady;
@@ -1131,6 +1134,20 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
       $("auto-relogin-status").textContent = cred.configured
         ? `${cred.autoRelogin ? "已开启" : "已关闭"} · ${cred.emailMasked || "已保存凭据"}${cred.lastLoginError ? ` · 最近异常：${reason(cred.lastLoginError)}` : cred.lastLoginAt ? ` · 最近登录：${humanTime(cred.lastLoginAt)}` : ""}`
         : "未配置邮箱密码 · 过期时需手动登录或导入 Cookie";
+    }
+    const wake = value.vmWake;
+    const wakeToggle = $("vm-wake-toggle");
+    if (wakeToggle) {
+      setClass(wakeToggle, "is-on", wake?.enabled === true);
+      setAttr(wakeToggle, "aria-checked", wake?.enabled ? "true" : "false");
+    }
+    if ($("vm-wake-status")) {
+      const last = {accepted:"请求已受理", failed:"请求失败", busy:"通道忙，等待下轮", unknown:"结果待确认"}[wake?.result];
+      const summary = !wake ? "当前账号设置不可用" : wake.enabled
+        ? "已开启 · 轮询遇到网关 502、503 或 504 时尝试唤醒，暂停时不触发。"
+        : "已关闭 · 当前账号不会在审批轮询时自动唤醒 VM。";
+      $("vm-wake-status").textContent = summary + (last && wake.lastAt ? ` 最近一次 ${humanTime(wake.lastAt)}，${last}。` : "") +
+        (wake?.enabled && wake.nextAt > Date.now() ? ` 冷却至 ${humanTime(wake.nextAt)}。` : "");
     }
     const autoToggle = $("auto-relogin-toggle");
     if (autoToggle) {
@@ -1998,6 +2015,10 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   $("clear-saved-cred-btn")?.addEventListener("click", clearSavedCredentials);
   $("muse-password")?.addEventListener("keydown", e => {
     if (e?.key === "Enter") { e.preventDefault?.(); passwordLogin(false); }
+  });
+  $("vm-wake-toggle")?.addEventListener("click", () => {
+    if (typeof ops?.vmWake?.enabled !== "boolean") return;
+    return control(ops.vmWake.enabled ? "vm_wake_off" : "vm_wake_on");
   });
   $("auto-relogin-toggle")?.addEventListener("click", () => {
     const on = Boolean(ops?.credentials?.autoRelogin);

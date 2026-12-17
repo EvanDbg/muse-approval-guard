@@ -356,6 +356,15 @@
                   <p id="ops-session" class="group-lead"></p>
                   <div class="setting-row compact-setting-row">
                     <div class="setting-info">
+                      <span class="setting-label">按需唤醒 VM</span>
+                      <span id="vm-wake-status" class="setting-desc">正在读取当前账号设置…</span>
+                    </div>
+                    <button id="vm-wake-toggle" class="apple-switch" role="switch" aria-checked="false" aria-label="切换当前账号按需唤醒 VM" aria-describedby="vm-wake-status" type="button" disabled>
+                      <span class="apple-switch-thumb" aria-hidden="true"></span>
+                    </button>
+                  </div>
+                  <div class="setting-row compact-setting-row">
+                    <div class="setting-info">
                       <span class="setting-label">邮箱密码自动重登保活</span>
                       <span id="auto-relogin-status" class="setting-desc">未配置邮箱密码 · 过期时需手动登录或导入 Cookie</span>
                     </div>

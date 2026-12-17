@@ -359,6 +359,13 @@ test("080 multi-service credentials-login, wrong-VM protection, auto_relogin tog
   assert.equal(acctRenewed.onboarding.finished, true);
   assert.equal(acctRenewed.ops.status.paused, true);
 
+  assert.equal(acctRenewed.ops.vmWake?.enabled, true);
+  for (const enabled of [false, true]) {
+    const res = await reqJson(port, "POST", `/api/accounts/${acctId}/control`, authHeaders,
+      { action: enabled ? "vm_wake_on" : "vm_wake_off" });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.accounts.accounts.find(a => a.id === acctId).ops.vmWake.enabled, enabled);
+  }
   // 7. Toggle auto_relogin_off / auto_relogin_on
   const offRes = await reqJson(port, "POST", `/api/accounts/${acctId}/control`, authHeaders, { action: "auto_relogin_off" });
   assert.equal(offRes.status, 200);
@@ -550,6 +557,7 @@ test("080 UI password login wipes inputs, handles 401 NO_MATCH without logout, s
       return okResp({ ok: true, autoBound: true, previousMode: "approve", accounts: data });
     }
     if (url === `/api/accounts/${A}/control`) {
+      if (body.action.startsWith("vm_wake_")) data.accounts[0].ops.vmWake.enabled = body.action === "vm_wake_on";
       if (body.action === "auto_relogin_off") data.accounts[0].ops.credentials.autoRelogin = false;
       if (body.action === "auto_relogin_on") data.accounts[0].ops.credentials.autoRelogin = true;
       return okResp({ ok: true, accounts: data });
@@ -559,6 +567,17 @@ test("080 UI password login wipes inputs, handles 401 NO_MATCH without logout, s
 
   await app.refresh();
 
+  data.accounts[0].ops.vmWake = {enabled:true};
+  await app.refresh();
+  const toggle = doc.getElementById("vm-wake-toggle");
+  assert.equal(toggle.attributes["aria-checked"], "true");
+  assert.equal(toggle.disabled, false);
+  for (const on of [false,true]) {
+    await toggle.listeners.click();
+    assert.equal(calls.at(-1).url, `/api/accounts/${A}/control`);
+    assert.equal(calls.at(-1).body.action, on ? "vm_wake_on" : "vm_wake_off");
+    assert.equal(toggle.attributes["aria-checked"], String(on));
+  }
   // 1. Wrong Muse password (401 NO_MATCH) must NOT log admin out
   doc.getElementById("muse-email").value = "fanevan2011@gmail.com";
   doc.getElementById("muse-password").value = "bad";

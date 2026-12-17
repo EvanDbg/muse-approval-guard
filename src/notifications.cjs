@@ -99,11 +99,12 @@ class Notifications {
   #file; #config = null; #clock; #fetch; #state = empty(); #configError = null;
   #storageError = null; #clockError = null; #corrupt = false; #closed = false;
   #flight = null; #controller = null; #sending = null;
-  #accountId = null; #pushEnabled = true; #pushPolicy = "legacy";
-  constructor({ dataDir, secretsDir, clock = Date.now, fetchImpl = globalThis.fetch, accountId, pushPolicy = "legacy" } = {}) {
+  #accountId = null; #accountLabel; #pushEnabled = true; #pushPolicy = "legacy";
+  constructor({ dataDir, secretsDir, clock = Date.now, fetchImpl = globalThis.fetch, accountId, accountLabel, pushPolicy = "legacy" } = {}) {
     if (accountId !== undefined) {
       if (typeof accountId !== 'string' || !/^(?:default|[a-f0-9]{32})$/.test(accountId) || accountId.includes('\n')) throw fault('CONFIG_INVALID');
       this.#accountId = accountId;
+      this.#accountLabel = accountLabel;
     }
     if (pushPolicy !== "legacy" && pushPolicy !== "cookie_once") throw fault("CONFIG_INVALID");
     this.#pushPolicy = pushPolicy;
@@ -328,6 +329,21 @@ class Notifications {
     this.#commit(next); this.#sending = null;
     return this.status();
   }
+  #accountLines(kind) {
+    if (this.#accountId === null) return "";
+    const id = `account_id=${this.#accountId}\n`;
+    if (kind !== "ALERT" && kind !== "REMINDER") return id;
+    // Resolve at delivery so renames take effect without copying labels to the outbox.
+    try {
+      const label = this.#accountLabel?.();
+      if (typeof label !== "string" || label.length > 128) return id;
+      const text = label.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ").replace(/\p{Bidi_Control}/gu, "").trim();
+      if (!text || /@|:\/\/|(?:password|cookie|token|hatch_sess|密码|密钥)\s*[:：=]/iu.test(text)) return id;
+      return `账号备注：${text}\n${id}`;
+    } catch {
+      return id;
+    }
+  }
   async #send(e) {
     const controller = new AbortController(); this.#controller = controller;
     let reader, timer;
@@ -340,7 +356,7 @@ class Notifications {
     timer = setTimeout(() => controller.abort(), TIMEOUT);
     const url = `https://api.telegram.org/bot${this.#config.botToken}/sendMessage`;
     const body = { chat_id: this.#config.chatId,
-      text: `Muse Approval Guard\n${this.#accountId === null ? '' : 'account_id=' + this.#accountId + '\n'}${e.kind} ${e.code}\ncount=${e.count}\nduration_ms=${Math.floor(e.duration)}\nat_ms=${Math.floor(e.at)}\n` +
+      text: `Muse Approval Guard\n${this.#accountLines(e.kind)}${e.kind} ${e.code}\ncount=${e.count}\nduration_ms=${Math.floor(e.duration)}\nat_ms=${Math.floor(e.at)}\n` +
         (e.kind === "RECOVERY" ? "Condition cleared; review local service status." :
           e.kind === "TEST" ? "Operator-requested notification test." : "Manual action: review local service status; resolve before resuming."),
       disable_web_page_preview: true };

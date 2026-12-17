@@ -17,6 +17,8 @@ const commands = [
   "notifications_on",
   "notifications_off",
   "clear-alert-history",
+  "vm_wake_on",
+  "vm_wake_off",
   "auto_relogin_on",
   "auto_relogin_off",
   "pending",

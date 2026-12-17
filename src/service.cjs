@@ -15,6 +15,7 @@ const { createAdmin } = require("./admin.cjs");
 const { Session, storageError } = require("./session.cjs");
 const { Controls, snapshot } = require("./operations.cjs");
 const { Archive } = require("./archive.cjs");
+const { VmWake } = require("./vm-wake.cjs");
 const { Notifications } = require("./notifications.cjs");
 const { NotificationPrefs, AlertHistory } = require("./alert-log.cjs");
 const { buildAccountCookieView } = require("./agent-api.cjs");
@@ -96,6 +97,7 @@ async function startService({
   notificationPrefs = null,
   accountId,
   accountActive = () => true,
+  canWake = () => true,
   startPaused = false,
   activationGuard,
   controlGuard = () => {},
@@ -171,12 +173,13 @@ async function startService({
       notifications.setPushEnabled(active && prefOn);
     }
   };
-  const ops = () => snapshot({
+  let vmWake;
+  const ops = () => ({vmWake: vmWake.status(), ...snapshot({
     config, store, engine, gate, session, archiveMetrics, archiveRows, notifications,
     alertHistory: alertHistory ? alertHistory.list() : [],
     pushMeta: pushMeta(),
     accountCredentials: accountCreds,
-  });
+  })});
   function refreshArchive() { archiveMetrics = archive.metrics(); archiveRows = archive.recent(100); }
   function monitor() {
     if (!engine || !notifications || !session) return;
@@ -254,6 +257,11 @@ async function startService({
       alertHistory?.clearResolved();
       return status();
     }
+    if (cmd === "vm_wake_on" || cmd === "vm_wake_off") {
+      if (storageFailed || engine.stopping) throw fault("STATE_WRITE_FAILED");
+      vmWake.set(cmd === "vm_wake_on");
+      return status();
+    }
     if (cmd === "auto_relogin_on" || cmd === "auto_relogin_off") {
       if (storageFailed) throw fault("STATE_WRITE_FAILED");
       accountCreds.setAutoRelogin(cmd === "auto_relogin_on");
@@ -311,7 +319,7 @@ async function startService({
   }
   async function dispatch(cmd) {
     try {
-      return await (["status", "pending", "history", "ops", "pause", "test-notification", "notifications_on", "notifications_off", "clear-alert-history", "auto_relogin_on", "auto_relogin_off"].includes(cmd)
+      return await (["status", "pending", "history", "ops", "pause", "test-notification", "notifications_on", "notifications_off", "clear-alert-history", "auto_relogin_on", "auto_relogin_off", "vm_wake_on", "vm_wake_off"].includes(cmd)
         ? command(cmd) : gate.run(() => command(cmd)));
     } catch (e) {
       if (storageError(e)) { storageFault(); throw fault("STATE_WRITE_FAILED"); }
@@ -391,6 +399,7 @@ async function startService({
     store = new Store(dataDir);
     if (startPaused) { store.state.paused = true; store.save(); }
     controls = new Controls(dataDir, config);
+    vmWake = new VmWake(dataDir, clock);
     if (admin && fresh) { controls.set({mode:"observe"}); store.state.paused = true; store.save(); }
     accountCreds = new AccountCredentials(dataDir, { clock });
     const effectiveLogin = providerOptions.loginImpl || login;
@@ -821,10 +830,26 @@ async function startService({
       }
     }, 5000);
     ready = true;
+    async function scheduledPoll() {
+      if (store.state.paused || storageFailed || stopped) return;
+      let target = null;
+      await engine.poll({onUpgradeFailure: id => { target = id; }});
+      if (stopped || storageFailed || engine.stopping || store.state.paused ||
+          session.failed || store.state.login.terminal || store.state.login.otpIntent || !accountActive()) return;
+      if (engine.upstream === "healthy") return vmWake.healthy();
+      if (!target || engine.reason !== "UPSTREAM_UNAVAILABLE" || config.vms.length !== 1 ||
+          !vmWake.status().enabled || !canWake(target) || onboarding.status().activeVM?.id !== target) return;
+      const cookieValue = readActiveCookieValue();
+      if (!cookieValue) return;
+      // The next ordinary poll verifies readiness. Never replay a decision or start a second loop.
+      await vmWake.attempt(() => getSingleMuseBridge().autoWake({
+        accountId: accountId || "default", vmId: target, cookieValue,
+      }));
+    }
     const loop = () => {
       if (stopped) return;
       pollPromise = gate
-        .run(() => (store.state.paused || storageFailed ? undefined : engine.poll()))
+        .run(scheduledPoll)
         .catch((e) => {
           if (storageError(e)) storageFault();
           else if (e.code !== "BUSY" && !storageFailed) { engine.upstream = "degraded"; engine.reason = "POLL_FAILED"; }

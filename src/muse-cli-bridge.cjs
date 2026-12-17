@@ -566,7 +566,19 @@ function createMuseCliBridge({
     };
   }
 
+  // Scheduled polls must never wait behind chat jobs or enter automatic login.
+  async function autoWake(ctx) {
+    if (!ctx?.accountId || !ctx.vmId || !ctx.cookieValue) throw fault("NO_SESSION");
+    if (activeCount >= maxConcurrent || accountChains.has(ctx.accountId)) throw fault("BUSY");
+    return withGlobalSlot(() => withAccountLock(ctx.accountId, async () => {
+      const data = await execOnce(ctx, ["wake"], 18000);
+      return Number.isInteger(data?.status) && data.status >= 200 && data.status < 300 &&
+        data.body?.ok !== false && data.body?.success !== false;
+    }));
+  }
+
   return {
+    autoWake,
     threads,
     send,
     history,

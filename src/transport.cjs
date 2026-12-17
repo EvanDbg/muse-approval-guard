@@ -352,9 +352,13 @@ async function connect(vm, cookies, timeout = 15000, options = {}) {
             cleanup();
             resolve();
           };
-          const error = () => {
+          const error = cause => {
             cleanup();
-            reject(fault("WS_OPEN"));
+            // ws 8.x reports a rejected HTTP upgrade through this exact error.
+            const match = /^Unexpected server response: (502|503|504)$/.exec(cause?.message);
+            const err = fault("WS_OPEN");
+            if (match) err.upgradeStatus = Number(match[1]);
+            reject(err);
           };
           ws.once("open", open);
           ws.once("error", error);

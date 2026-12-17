@@ -194,7 +194,77 @@ test("legacy operational files without ledger cannot migrate as blank history", 
   assert.equal(fs.existsSync(ns(d, "default")), false);
 });
 
-test("root notification config shared explicitly but messages/outboxes carry only generated account IDs", async (t) => {
+test("VM wake is opt-out, durable and scoped to the active account and scheduled poll", async t => {
+  const d = dir(t), calls = [], fixture = boundary();
+  const opts = {
+    ...fixture.options,
+    providerOptions: { connectImpl: async () => {
+      throw Object.assign(new Error(), { code: "WS_OPEN", upgradeStatus: 502 });
+    } },
+    museCliOptions: { bin: "/fake/muse-cli", runner: async ({args,env}) => {
+      calls.push([args,env.MUSE_VM_ID]);
+      return {exitCode:0, stdout:JSON.stringify({status:200})};
+    } },
+  };
+  let s = await start(t, d, opts);
+  const a = await s.accounts.create("first"), b = await s.accounts.create("second");
+  const wake = id => row(s, id).ops.vmWake;
+  assert.equal(wake(a.id)?.enabled, true);
+  await s.accounts.control(b.id, "vm_wake_off");
+  await onboard(s, a.id, "one-synthetic", "vm-a");
+  await onboard(s, b.id, "two-synthetic", "vm-b");
+  await s.accounts.control(a.id,"check");
+  assert.deepEqual(calls, []);
+  await s.stop();
+  s = await start(t, d, opts);
+  assert.equal(wake(b.id).enabled, false);
+  await s.accounts.control(b.id,"resume");
+  await s.accounts.control(a.id,"resume");
+  await until(() => wake(a.id).result === "accepted" && row(s,b.id).ops.status.lastPoll);
+  assert.equal(row(s,a.id).ops.status.upstream,"degraded");
+  assert.deepEqual(calls, [[["wake"],"vm-a"]]);
+  await s.stop();
+  s = await start(t,d,opts);
+  await until(() => row(s,a.id).ops.status.lastPoll);
+  assert.equal(calls.length,1);
+  await s.accounts.control(b.id,"vm_wake_on");
+  await until(() => wake(b.id).result === "accepted");
+  assert.deepEqual(calls, [[["wake"],"vm-a"],[["wake"],"vm-b"]]);
+});
+
+test("cookie_once errors show the latest account remark without mixing accounts or persisting it", async t => {
+  const d = dir(t), secrets = path.join(d, "secrets"), messages = [];
+  fs.mkdirSync(secrets, { mode: 0o700 });
+  atomicJSON(path.join(secrets, "notifications.json"), {
+    version: 1, enabled: true, botToken: "12345:synthetic_token_for_offline_test_only", chatId: "12345",
+  });
+  const s = await start(t, d, {
+    ...boundary().options,
+    providerOptions: { connectImpl: async () => { throw Object.assign(new Error(), { code: "HTTP_401" }); } },
+    notificationOptions: { pushPolicy: "cookie_once", fetchImpl: async (_, opts) => {
+      messages.push(JSON.parse(opts.body));
+      return Response.json({ ok: true, result: { message_id: messages.length, chat: { id: 12345 } } });
+    } },
+  });
+  const a = await s.accounts.create("旧备注"), b = await s.accounts.create("备用账号");
+  await onboard(s, a.id, "one-synthetic", "vm-a");
+  await onboard(s, b.id, "two-synthetic", "vm-b");
+  await s.accounts.rename(a.id, "工作号\u2028甲\u202e");
+  for (const account of [a, b]) await s.accounts.control(account.id, "check");
+  await until(() => messages.filter(m => m.text.includes("ALERT AUTH_BLOCKED")).length >= 2);
+  for (const [id, label, other] of [[a.id, "工作号 甲", "备用账号"], [b.id, "备用账号", "工作号"]]) {
+    const sent = messages.filter(m => m.text.includes(`account_id=${id}\n`));
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].text, /ALERT AUTH_BLOCKED/);
+    assert.ok(sent[0].text.split("\n").includes(`账号备注：${label}`), sent[0].text);
+    assert.ok(!sent[0].text.includes(other));
+    assert.doesNotMatch(sent[0].text, /旧备注|synthetic|\u202e/);
+    assert.equal(sent[0].parse_mode, undefined);
+    assert.doesNotMatch(JSON.stringify(readJSON(path.join(ns(d, id), "notifications-state.json"))), /工作号|备用账号/);
+  }
+});
+
+test("root notification config shared explicitly but test messages/outboxes carry only generated account IDs", async (t) => {
   const d = dir(t),
     texts = [],
     secrets = path.join(d, "secrets");
