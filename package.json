@@ -1,6 +1,6 @@
 {
   "name": "muse-approval-guard",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "private": true,
   "description": "Multi-account Muse approval guard with native email/password auto-relogin, Cookie fallback, Agent API, and integrated muse-cli HTTP bridge",
   "type": "commonjs",
