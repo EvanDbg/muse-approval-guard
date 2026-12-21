@@ -181,7 +181,7 @@ function makeOnboardingCheck({
   const { headers } = require("./transport.cjs");
   const parsePending = approvalStrategy === "upstream"
     ? require("./upstream.cjs").parseIDs : require("./policy.cjs").parsePending;
-  return async (cookie, selected, onRotate = () => {}) => {
+  return async (cookie, selected, onRotate = () => {}, wakeSelected) => {
     let value = rawCookie(cookie);
     const rawJar = {
       header() {
@@ -213,7 +213,15 @@ function makeOnboardingCheck({
         if (!vm) throw fault("VM_NOT_DISCOVERED");
         let client;
         try {
-          client = await connectImpl(vm, jar, timeoutMs);
+          try {
+            client = await connectImpl(vm, jar, timeoutMs);
+          } catch (err) {
+            // Only a failed WS upgrade after a successful mint can request a wake.
+            // Retry the connection exactly once with the latest rotated draft Cookie.
+            if (err?.code !== "WS_OPEN" || ![502,503,504].includes(err.upgradeStatus) ||
+                !value || !wakeSelected || !(await wakeSelected(vm.id, value))) throw err;
+            client = await connectImpl(vm, jar, timeoutMs);
+          }
           parsePending(await client.list());
           jar.header();
           vmChecked = true;

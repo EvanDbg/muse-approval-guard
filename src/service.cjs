@@ -98,6 +98,7 @@ async function startService({
   accountId,
   accountActive = () => true,
   canWake = () => true,
+  wakeDelay = ms => new Promise(resolve => setTimeout(resolve, ms)),
   startPaused = false,
   activationGuard,
   controlGuard = () => {},
@@ -174,7 +175,11 @@ async function startService({
     }
   };
   let vmWake;
-  const ops = () => ({vmWake: vmWake.status(), ...snapshot({
+  const ops = () => ({vmWake: {
+    ...vmWake.status(),
+    pending: engine.vmWakePending === true && engine.reason === "UPSTREAM_UNAVAILABLE" &&
+      !storageFailed && !store.state.login.terminal && !store.state.login.otpIntent,
+  }, ...snapshot({
     config, store, engine, gate, session, archiveMetrics, archiveRows, notifications,
     alertHistory: alertHistory ? alertHistory.list() : [],
     pushMeta: pushMeta(),
@@ -447,6 +452,23 @@ async function startService({
         engine.reason = "SESSION_IMPORTED_NOT_CHECKED";
       }
     };
+    // Called inside the onboarding gate only for an explicitly selected revision.
+    async function wakeForValidation(vmId, cookieValue, revision) {
+      const allowed = () => {
+        const h = onboarding.status();
+        return ready && !stopped && !storageFailed && !session.failed && !engine.stopping &&
+          h.paused && h.mode === "observe" && h.revision === revision && h.selectedVM?.id === vmId &&
+          (!h.activeVM || h.activeVM.id === vmId) && accountActive() && canWake(vmId, !h.activeVM) &&
+          !store.state.login.terminal && !store.state.login.otpIntent && vmWake.status().enabled;
+      };
+      if (!allowed()) return false;
+      const accepted = await vmWake.attempt(() => getSingleMuseBridge().autoWake({
+        accountId: accountId || "default", vmId, cookieValue,
+      }));
+      if (!accepted || !allowed()) return false;
+      await wakeDelay(7000);
+      return allowed();
+    }
     const checkOnboarding = onboardingCheck || ((...args) =>
       makeOnboardingCheck({ store, session, timeoutMs: config.timeoutMs, approvalStrategy: config.approvalStrategy })(...args));
     onboarding = new Onboarding({
@@ -454,9 +476,13 @@ async function startService({
       store,
       config,
       gate,
-      check: async (...args) => {
+      check: async (cookie, selected, rotate, wakeRevision) => {
         try {
-          return await checkOnboarding(...args);
+          const wake = wakeRevision === undefined ? undefined :
+            (id, value) => wakeForValidation(id, value, wakeRevision);
+          const result = await checkOnboarding(cookie, selected, rotate, wake);
+          if (wake && result.vmChecked) vmWake.healthy();
+          return result;
         } finally {
           // Invalidate workers before releasing the shared onboarding/poll gate.
           engine?.blockTerminal();
@@ -537,8 +563,8 @@ async function startService({
           throw fault(passthrough);
         }
         if (!checked.candidates.some((v) => v.id === targetVmId)) throw fault("VM_NOT_DISCOVERED");
-        await onboarding.select(targetVmId, checked.revision);
-        const verified = await onboarding.check();
+        const selected = await onboarding.select(targetVmId, checked.revision);
+        const verified = await onboarding.check(selected.revision);
         if (!verified.vmChecked) throw fault("CHECK_SELECTED_VM_REQUIRED");
         await onboarding.finish();
         switchedToObserve = false;
@@ -670,8 +696,8 @@ async function startService({
             accountCreds.save({ email: cred.email, password: cred.password, autoRelogin });
           }
           accountCreds.recordSuccess(clock());
-          await onboarding.select(existingBoundVmId, checked.revision);
-          const verified = await onboarding.check();
+          const selected = await onboarding.select(existingBoundVmId, checked.revision);
+          const verified = await onboarding.check(selected.revision);
           if (!verified.vmChecked) throw fault("CHECK_SELECTED_VM_REQUIRED");
           await onboarding.finish();
           autoBound = true;
@@ -807,7 +833,7 @@ async function startService({
     const singleController = {
       status: () => onboarding.status(),
       save: (c) => onboarding.save(c),
-      check: () => onboarding.check(),
+      check: wakeRevision => onboarding.check(wakeRevision),
       select: (vm, rev) => onboarding.select(vm, rev),
       finish: () => onboarding.finish(),
       credentialsLogin: (input) => loginWithCredentials({ ...input, resume: false }),

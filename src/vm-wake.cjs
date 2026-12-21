@@ -51,6 +51,7 @@ class VmWake {
       result = "failed";
     }
     this.commit({result});
+    return result === "accepted";
   }
 }
 module.exports = {VmWake};

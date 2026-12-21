@@ -766,6 +766,17 @@
 
                 <div class="setting-row">
                   <div class="setting-info">
+                    <span class="setting-label">按需唤醒 VM</span>
+                    <span id="settings-wake-help" class="setting-desc">与运行概览同步。开启后，登录、Cookie 续期和审批轮询可在连接失败时尝试唤醒当前账号的 VM。</span>
+                  </div>
+                  <div class="setting-control">
+                    <button id="settings-vm-wake-toggle" class="apple-switch" role="switch" aria-checked="false" aria-label="切换此账号按需唤醒 VM" aria-describedby="settings-wake-help" type="button" disabled>
+                      <span class="apple-switch-thumb" aria-hidden="true"></span>
+                    </button>
+                  </div>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
                     <span class="setting-label">后台工作进程</span>
                     <span class="setting-desc">停用后停止该账号轮询与保活；重新启用后保持暂停状态</span>
                   </div>

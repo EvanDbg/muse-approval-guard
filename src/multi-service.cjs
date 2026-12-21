@@ -556,9 +556,9 @@ async function startMultiService(options) {
       guard(id, "save");
       return child(id).onboarding.save(cookie);
     },
-    async check(id) {
+    async check(id, wakeRevision) {
       guard(id, "check");
-      return child(id).onboarding.check();
+      return child(id).onboarding.check(wakeRevision);
     },
     async select(id, vm, revision) {
       guard(id, "select");
@@ -839,8 +839,9 @@ async function startMultiService(options) {
         notificationSecretsDir: options.notificationSecretsDir ?? secretsDir,
         notificationPrefs: notifPrefs,
         museCli: museBridge,
-        canWake: vmId => !stopped && !storageBlocked && !registry.globalPaused &&
-          account(a.id).boundVmId === vmId,
+        canWake: (vmId, firstSelection = false) => !stopped && !storageBlocked && !registry.globalPaused &&
+          (account(a.id).boundVmId === vmId || (firstSelection && account(a.id).boundVmId === null &&
+            !registry.accounts.some(other => other.boundVmId === vmId))),
         notificationOptions: {
           ...options.notificationOptions,
           accountLabel: () => account(a.id).label,

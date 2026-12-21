@@ -34,6 +34,7 @@ class Engine {
     this.busy = false;
     this.stopping = false;
     this.lastPoll = null;
+    this.vmWakePending = false;
   }
   async client(vm, allowLogin) {
     if (this.stopping) throw fault("STOPPING");
@@ -122,13 +123,14 @@ class Engine {
   async poll({ readOnly = false, allowLogin = true, onUpgradeFailure } = {}) {
     if (this.busy || this.stopping) return;
     if (this.config.vms.length && this.blockTerminal()) {
+      this.vmWakePending = false;
       this.lastPoll = Date.now();
       return;
     }
     this.busy = true;
     this.readbackDegraded = false;
     const pending = [];
-    let failed = false;
+    let failed = false, wakeCandidate = false;
     try {
       for (const vm of this.config.vms) {
         if (this.stopping) break;
@@ -141,9 +143,10 @@ class Engine {
                 !(this.config.approvalStrategy === "upstream" && this.config.upstreamRetryPending),
             );
           } catch (err) {
-            if (!readOnly && !this.stopping && !this.store.state.paused &&
-                err?.code === "WS_OPEN" && [502,503,504].includes(err.upgradeStatus)) {
-              onUpgradeFailure?.(vm.id);
+            if (err?.code === "WS_OPEN" && [502,503,504].includes(err.upgradeStatus)) {
+              // This is evidence from this poll, independent of any earlier wake request.
+              wakeCandidate = this.config.vms.length === 1;
+              if (!readOnly && !this.stopping && !this.store.state.paused) onUpgradeFailure?.(vm.id);
             }
             throw err;
           }
@@ -255,6 +258,7 @@ class Engine {
         this.upstream = this.config.vms.length ? "healthy" : "blocked";
         this.reason = this.config.vms.length ? null : "EXPLICIT_VM_REQUIRED";
       }
+      this.vmWakePending = wakeCandidate && this.reason === "UPSTREAM_UNAVAILABLE" && !this.readbackDegraded;
       this.lastPoll = Date.now();
     } finally {
       this.busy = false;

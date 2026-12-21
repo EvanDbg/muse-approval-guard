@@ -196,10 +196,11 @@ test("legacy operational files without ledger cannot migrate as blank history", 
 
 test("VM wake is opt-out, durable and scoped to the active account and scheduled poll", async t => {
   const d = dir(t), calls = [], fixture = boundary();
+  let upgradeStatus = 502;
   const opts = {
     ...fixture.options,
     providerOptions: { connectImpl: async () => {
-      throw Object.assign(new Error(), { code: "WS_OPEN", upgradeStatus: 502 });
+      throw Object.assign(new Error(), { code: "WS_OPEN", upgradeStatus });
     } },
     museCliOptions: { bin: "/fake/muse-cli", runner: async ({args,env}) => {
       calls.push([args,env.MUSE_VM_ID]);
@@ -222,6 +223,13 @@ test("VM wake is opt-out, durable and scoped to the active account and scheduled
   await s.accounts.control(a.id,"resume");
   await until(() => wake(a.id).result === "accepted" && row(s,b.id).ops.status.lastPoll);
   assert.equal(row(s,a.id).ops.status.upstream,"degraded");
+  assert.equal(wake(a.id).pending,true);
+  assert.equal(wake(b.id).pending,true);
+  upgradeStatus = 500;
+  await s.accounts.control(a.id,"check");
+  assert.equal(wake(a.id).pending,false);
+  assert.equal(wake(a.id).result,"accepted");
+  upgradeStatus = 502;
   assert.deepEqual(calls, [[["wake"],"vm-a"]]);
   await s.stop();
   s = await start(t,d,opts);

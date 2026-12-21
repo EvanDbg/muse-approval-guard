@@ -96,6 +96,72 @@ function makeAccount(id, label, overrides = {}) {
 
 const okResp = (value, status = 200) => ({ ok: status < 400, status, json: async () => value });
 
+test("a newer healthy bound session supersedes an old failed draft without hiding active failures", async () => {
+  const doc = makeDom(), get = id => doc.getElementById(id);
+  const a = makeAccount(A, "A", {onboarding:{paused:false,activeVM:{id:"vm-a"},connection:"error",lastCheck:100},status:{paused:false,upstream:"healthy",lastPoll:200}});
+  const data = {version:"0.7.0",multiAccount:true,globalPaused:false,storageBlocked:false,accounts:[a]};
+  const app = createApp(doc, async url => okResp(url === "/api/status" ? {multiAccount:true,csrfToken:"fixture"} : data));
+  const tone = () => get("mobile-account-pills").children[0].children[0].attributes["data-tone"];
+  await app.refresh();
+  assert.equal(tone(),"ok");
+  assert.doesNotMatch(get("account-state").textContent,/需处理/);
+  assert.match(get("bound-device-sub").textContent,/上次续期/);
+  assert.equal(get("onboarding-progress-badge").textContent,"已连接绑定");
+  a.ops.status.paused=true;await app.refresh();assert.equal(tone(),"warn");
+  a.ops.status.paused=false;
+  for (const status of [{lastPoll:90},{upstream:"degraded"},{login:{terminal:"NO_MATCH"}},{login:{otpUncertain:true}}]) {
+    const prev=a.ops.status; a.ops.status={...prev,...status};await app.refresh();assert.equal(tone(),"danger");a.ops.status=prev;
+  }
+  a.onboarding.activeVM=null;await app.refresh();assert.equal(tone(),"danger");
+});
+test("VM waiting is green on both lists and the hero, but login blocks still take priority", async () => {
+  const doc = makeDom(), get = id => doc.getElementById(id);
+  const a = makeAccount(A, "VM", {onboarding:{paused:false, activeVM:{id:"vm-a"}, connection:"error",lastCheck:100},
+    status:{paused:false,upstream:"degraded",reason:"UPSTREAM_UNAVAILABLE",lastPoll:200}});
+  a.ops.vmWake = {enabled:true, pending:true};
+  const data = {version:"0.7.0",multiAccount:true,globalPaused:false,storageBlocked:false,accounts:[a]};
+  const app = createApp(doc, async url => okResp(url === "/api/status" ? {multiAccount:true,csrfToken:"fixture"} : data));
+  function checkDots(tone) {
+    assert.equal(get("mobile-account-pills").children[0].children[0].attributes["data-tone"],tone);
+    assert.equal(get("account-list").children[0].children[0].children[0].children[0].attributes["data-tone"],tone);
+  }
+  for (const enabled of [true,false]) {
+    a.ops.vmWake.enabled=enabled;
+    await app.refresh();checkDots("ok");
+    assert.match(get("account-state").textContent,/VM 待唤醒/);
+    assert.doesNotMatch(get("account-state").textContent,/需处理|上游健康/);
+    assert.equal(get("hero-badges").children[2].textContent,"VM 待唤醒");
+    assert.equal(get("ops-upstream").textContent,"VM 待唤醒");
+    assert.match(get("ops-reason").textContent,/暂时无法读取审批列表/);
+  }
+  const base = a.ops.status;
+  for (const block of [{login:{terminal:"NO_MATCH"}}, {login:{otpUncertain:true}}, {readbackDegraded:true},
+    ...["HTTP_401","HTTP_403","NO_SESSION","RATE_LIMIT","STATE_WRITE_FAILED"].map(reason=>({upstream:"blocked",reason}))]) {
+    a.ops.status={...base,...block};await app.refresh();checkDots("danger");
+    assert.doesNotMatch(get("ops-upstream").textContent,/待唤醒/);
+  }
+  a.ops.status=base;a.ops.vmWake.pending=false;a.ops.vmWake.result="accepted";
+  await app.refresh();checkDots("warn");assert.doesNotMatch(get("account-state").textContent,/待唤醒|需处理/);
+  a.ops.status={...base,upstream:"healthy",reason:null};await app.refresh();checkDots("ok");
+  assert.match(get("account-state").textContent,/上游健康/);
+});
+
+test("settings and overview VM wake buttons update the same per-account switch", async()=>{
+  const doc=makeDom(), a=makeAccount(A,"A"), b=makeAccount(B,"B");
+  a.ops.vmWake={enabled:true};b.ops.vmWake={enabled:true};
+  const data={version:"0.7.0",multiAccount:true,globalPaused:false,storageBlocked:false,accounts:[a,b]}, calls=[];
+  const app=createApp(doc,async(url,options)=>{
+    if (url==="/api/status")return okResp({multiAccount:true,csrfToken:"fixture"});
+    if(options){const body=JSON.parse(options.body);calls.push([url,body.action]);a.ops.vmWake.enabled=body.action==="vm_wake_on";return okResp({ok:true,accounts:data});}
+    return okResp(data);
+  });
+  await app.refresh();const switches=["settings-vm-wake-toggle","vm-wake-toggle"].map(id=>doc.getElementById(id));
+  for(const btn of switches){assert.equal(btn.attributes["aria-checked"],String(a.ops.vmWake.enabled));await btn.listeners.click();
+    for(const other of switches)assert.equal(other.attributes["aria-checked"],String(a.ops.vmWake.enabled));}
+  assert.deepEqual(calls,[[`/api/accounts/${A}/control`,"vm_wake_off"],[`/api/accounts/${A}/control`,"vm_wake_on"]]);
+});
+
+
 test("077 one-click Cookie renewal auto-orchestrates enable -> observe -> reset -> session -> check -> select -> check -> finish and offers in-place approve+resume", async () => {
   const doc = makeDom();
   const calls = [];
@@ -208,6 +274,9 @@ test("077 one-click Cookie renewal auto-orchestrates enable -> observe -> reset 
     "finish",
   ]);
 
+  const checks = calls.filter(c => c.url.endsWith("/check"));
+  assert.deepEqual(checks[0].body, {});
+  assert.equal(checks[1].body.wakeRevision, calls.find(c=>c.url.endsWith("/select-vm")).body.revision + 1);
   // After renewal, account stays safely paused in observe mode and shows the in-place Launch Card!
   assert.equal(data.accounts[0].ops.status.paused, true);
   assert.equal(data.accounts[0].ops.status.mode, "observe");

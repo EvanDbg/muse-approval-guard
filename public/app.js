@@ -419,18 +419,52 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   const validAccountID = id => typeof id === "string" && /^(default|[a-f0-9]{32})$/.test(id);
   const accountName = a => typeof a?.label === "string" ? a.label.slice(0, 80) : "未命名账号";
 
+  function recoveredDraft(h, s) {
+    return Boolean(h?.activeVM && !h.finished && ["error", "invalid"].includes(h.connection) &&
+      ["ok", "healthy", "ready", "connected"].includes(s?.upstream) && !s.reason &&
+      !s.login?.terminal && !s.login?.otpUncertain && !s.readbackDegraded &&
+      Number.isFinite(h.lastCheck) && Number.isFinite(s.lastPoll) && s.lastPoll > h.lastCheck);
+  }
+
+  // Keep the last successful wake separate from the current upstream diagnosis.
+  function connectionHint(value) {
+    const s = value?.status;
+    if (!s || s.login?.terminal || s.login?.otpUncertain || s.readbackDegraded ||
+        value.notifications?.active?.some(x => ["AUTH_BLOCKED", "RATE_LIMITED", "STORAGE_FAILED"].includes(x.code))) return null;
+    if (s.upstream === "blocked" && ["NOT_CHECKED", "SESSION_IMPORTED_NOT_CHECKED"].includes(s.reason))
+      return { tone: "neutral", text: "等待首次检查", detail: "尚无审批连接检查结果" };
+    if (s.upstream !== "degraded" || s.reason !== "UPSTREAM_UNAVAILABLE") return null;
+    if (value.vmWake?.pending === true) return {
+      tone: "ok", text: "VM 待唤醒",
+      detail: "网关连接尚未建立，暂时无法读取审批列表。" +
+        (value.vmWake.enabled ? "" : "自动唤醒已关闭。"),
+    };
+    return { tone: "warn", text: "上游连接待确认", detail: "暂时无法读取审批列表，连接原因待确认。" };
+  }
+
+  function needsAttention(a) {
+    const s = a.ops?.status || {};
+    return s.login?.terminal || s.login?.otpUncertain || s.readbackDegraded ||
+      ["error", "blocked", "offline", "degraded"].includes(s.upstream) ||
+      (["invalid", "error"].includes(a.onboarding?.connection) && !recoveredDraft(a.onboarding,s));
+  }
+
+  const wakeButtons = [$("vm-wake-toggle"), $("settings-vm-wake-toggle")].filter(Boolean);
+
   function accountTone(a) {
     if (a.removed || !a.enabled) return "neutral";
     const s = a.ops?.status || {};
-    if (s.login?.terminal || s.login?.otpUncertain || ["error", "blocked", "offline", "degraded"].includes(s.upstream) || ["invalid", "error"].includes(a.onboarding?.connection))
+    const hint = connectionHint(a.ops);
+    if (hint) return s.paused ? "warn" : hint.tone;
+    if (needsAttention(a))
       return "danger";
     return s.paused ? "warn" : "ok";
   }
 
   function accountSummary(a) {
     const s = a.ops?.status || {};
-    const health = s.login?.terminal || s.login?.otpUncertain || ["error", "blocked", "offline", "degraded"].includes(s.upstream) || ["invalid", "error"].includes(a.onboarding?.connection)
-      ? "异常／需处理" : ["ok", "healthy", "ready", "connected"].includes(s.upstream) ? "上游健康（缓存）" : "尚待检查";
+    const health = connectionHint(a.ops)?.text || (needsAttention(a)
+      ? "异常／需处理" : ["ok", "healthy", "ready", "connected"].includes(s.upstream) ? "上游健康（缓存）" : "尚待检查");
     return `${a.removed ? "已移除 · 历史保留" : a.enabled ? "已启用" : "已停用"} · ${s.paused ? "已暂停" : "运行中"} · ${health}`;
   }
 
@@ -465,9 +499,11 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     box.append(modePill, runPill);
     if (opsValue?.status) {
       const up = opsValue.status.upstream;
+      const hint = connectionHint(opsValue);
       const upOk = ["ok", "healthy", "ready", "connected"].includes(up);
       const upBad = ["error", "blocked", "offline", "degraded"].includes(up);
-      box.append(mk("span", `badge ${upBad ? "badge-danger" : upOk ? "badge-ok" : "badge-neutral"}`,
+      if (hint) box.append(mk("span", `badge badge-${hint.tone}`, hint.text));
+      else box.append(mk("span", `badge ${upBad ? "badge-danger" : upOk ? "badge-ok" : "badge-neutral"}`,
         `上游${label({ ok: "正常", connected: "已连", healthy: "健康", ready: "就绪", idle: "待检", unknown: "未知", blocked: "阻断", error: "异常", degraded: "降级", offline: "离线", connecting: "连接中" }, up, "待检")}`));
     }
     if (s.activeVM) {
@@ -685,9 +721,9 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     if ($("save-and-check")) $("save-and-check").disabled = !autoReady;
     if ($("one-click-renew")) $("one-click-renew").disabled = !autoReady || !state?.activeVM?.id;
     const credConfigured = Boolean(ops?.credentials?.configured);
-    const wakeButton = $("vm-wake-toggle");
-    if (wakeButton) wakeButton.disabled = typeof ops?.vmWake?.enabled !== "boolean" ||
-      !allowed(ops.vmWake.enabled ? "vm_wake_off" : "vm_wake_on");
+    for (const button of wakeButtons) {
+      button.disabled = typeof ops?.vmWake?.enabled !== "boolean" || !allowed(ops.vmWake.enabled ? "vm_wake_off" : "vm_wake_on");
+    }
     const credAuto = Boolean(ops?.credentials?.autoRelogin);
     for (const id of ["muse-email", "muse-password"]) if ($(id)) $(id).disabled = !autoReady;
     if ($("password-login-btn")) $("password-login-btn").disabled = !autoReady;
@@ -851,13 +887,13 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   }
 
   function isSessionBroken(s) {
-    return s?.connection === "invalid" ||
+    return (s?.connection === "invalid" && !recoveredDraft(s,ops?.status)) ||
       Boolean(ops?.status?.login?.terminal) ||
       AUTH_BROKEN_REASONS.has(ops?.status?.reason);
   }
 
   function isRenewalInProgress(s) {
-    return Boolean(s?.activeVM && !s?.finished && (s?.connection === "connected" || s?.connection === "error" || s?.selectedVM));
+    return !recoveredDraft(s,ops?.status) && Boolean(s?.activeVM && !s?.finished && (s?.connection === "connected" || s?.connection === "error" || s?.selectedVM));
   }
 
   function updateWizardProgress(s) {
@@ -929,7 +965,9 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
         $("bound-device-name").textContent = s.activeVM ? short(s.activeVM.name || s.activeVM.id) : "已绑定工作会话";
       }
       if (showBoundCard && $("bound-device-sub")) {
-        $("bound-device-sub").textContent = s.paused
+        $("bound-device-sub").textContent = recoveredDraft(s,ops?.status)
+          ? "当前会话连接正常。上次续期未完成，仍使用原会话。"
+          : s.paused
           ? "会话已绑定。需要重新登录或更换 Cookie 时点击右侧，系统将自动完成校验与原 VM 续期。"
           : "会话正在运行。如需重新登录或更换 Cookie，点击右侧即可自动安全暂停、续期并引导恢复。";
       }
@@ -1025,7 +1063,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     }
     safety();
     renderHeroBadges(s, ops);
-    $("connection").textContent = label({ connected: "连接检查通过", untested: "尚未检查连接", invalid: "会话无效，请更新 Cookie", error: "检查失败，请稍后重试" }, s.connection, "尚未检查连接");
+    $("connection").textContent = recoveredDraft(s,ops?.status) ? "上次续期未完成，当前会话连接正常" : label({ connected: "连接检查通过", untested: "尚未检查连接", invalid: "会话无效，请更新 Cookie", error: "检查失败，请稍后重试" }, s.connection, "尚未检查连接");
     $("presence").textContent = s.credentialConfigured ? "已保存（已隐藏）" : "尚未保存";
     $("last-check").textContent = humanTime(s.lastCheck);
     $("active-vm").textContent = s.activeVM ? short(s.activeVM.name || s.activeVM.id) : "尚未激活";
@@ -1109,11 +1147,12 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     $("ops-panel").hidden = false;
     $("ops-health").textContent = "最近缓存快照 · 每 10 秒自动同步（不主动连接上游）";
     $("ops-run").textContent = `${s.paused ? "已暂停" : "运行中"} · ${s.mode === "approve" ? "批准模式" : "观察模式"} · ${s.busy ? "处理中" : "空闲"}`;
-    $("ops-upstream").textContent = label({ ok: "正常", connected: "已连接", healthy: "健康", ready: "就绪", idle: "尚未检查", unknown: "未知", blocked: "已阻断", error: "异常", degraded: "降级", offline: "离线", connecting: "连接中" }, s.upstream, "未知／待核对");
+    const hint = connectionHint(value);
+    $("ops-upstream").textContent = hint?.text || label({ ok: "正常", connected: "已连接", healthy: "健康", ready: "就绪", idle: "尚未检查", unknown: "未知", blocked: "已阻断", error: "异常", degraded: "降级", offline: "离线", connecting: "连接中" }, s.upstream, "未知／待核对");
     $("ops-progress").textContent = `待核对 ${count(s.uncertain)} · 待重试 ${count(s.retryWaiting)} · 范围差异 ${count(s.approvedScopeMismatch)}${s.readbackDegraded ? " · 回读降级" : ""}`;
     $("ops-last-poll").textContent = humanTime(s.lastPoll);
     $("ops-next-retry").textContent = humanTime(s.nextRetryAt);
-    $("ops-reason").textContent = reason(s.reason);
+    $("ops-reason").textContent = hint?.detail || reason(s.reason);
     $("ops-login").textContent = s.login?.terminal ? `登录保护已触发 · ${reason(s.login.terminal)}` : s.login?.otpUncertain ? "验证码结果不确定，请人工核对" : "登录保护正常";
 
     if ($("policy-lock-callout")) $("policy-lock-callout").hidden = Boolean(s.paused);
@@ -1136,16 +1175,15 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
         : "未配置邮箱密码 · 过期时需手动登录或导入 Cookie";
     }
     const wake = value.vmWake;
-    const wakeToggle = $("vm-wake-toggle");
-    if (wakeToggle) {
+    for (const wakeToggle of wakeButtons) {
       setClass(wakeToggle, "is-on", wake?.enabled === true);
       setAttr(wakeToggle, "aria-checked", wake?.enabled ? "true" : "false");
     }
     if ($("vm-wake-status")) {
       const last = {accepted:"请求已受理", failed:"请求失败", busy:"通道忙，等待下轮", unknown:"结果待确认"}[wake?.result];
       const summary = !wake ? "当前账号设置不可用" : wake.enabled
-        ? "已开启 · 轮询遇到网关 502、503 或 504 时尝试唤醒，暂停时不触发。"
-        : "已关闭 · 当前账号不会在审批轮询时自动唤醒 VM。";
+        ? "已开启 · 审批轮询、登录或续期验证遇到网关 502、503、504 时尝试唤醒。暂停后仅主动登录或续期可触发。"
+        : "已关闭 · 轮询、登录和续期均不会自动唤醒 VM。";
       $("vm-wake-status").textContent = summary + (last && wake.lastAt ? ` 最近一次 ${humanTime(wake.lastAt)}，${last}。` : "") +
         (wake?.enabled && wake.nextAt > Date.now() ? ` 冷却至 ${humanTime(wake.nextAt)}。` : "");
     }
@@ -1462,7 +1500,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
           route === "/api/session" ? "Cookie 已暂存，输入已清空。" :
           route === "/api/finish" ? "接入完成；保持 observe + 已暂停。" :
           route === "/api/select-vm" ? "VM 已选择。请再次点击「检查连接」。" :
-          result.connection === "connected" ? "只读检查通过。" : "检查未通过。没有登录、唤醒或审批动作。",
+          result.connection === "connected" ? "只读检查通过。" : input?.wakeRevision !== undefined ? "VM 验证未通过，请查看按需唤醒状态。" : "检查未通过。没有登录、唤醒或审批动作。",
           route === "/api/check" && result.connection !== "connected" ? "danger" : "ok"
         );
       }
@@ -1756,16 +1794,16 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
 
       steps[1].status = "done";
       steps[2].status = "active";
-      updateProgress("执行中", "warn", `正在只读验证并重新绑定「${targetVmName}」…`);
+      updateProgress("执行中", "warn", `正在验证「${targetVmName}」，按需唤醒已开启时可能需要等待几秒…`);
 
       $("vm").value = targetVmId;
       controls();
       const selected = await action("/api/select-vm", { vmId: targetVmId, revision: state.revision });
       if (!selected || !stillValid()) return failAt(2, "自动选定原工作 VM 失败，请刷新后重试。");
 
-      const verified = await action("/api/check", {});
+      const verified = await action("/api/check", { wakeRevision: state.revision });
       if (!verified || !state?.vmChecked || !stillValid()) {
-        return failAt(2, "原工作 VM 只读权限校验未通过，请确认账号权限后重试。");
+        return failAt(2, "原 VM 暂未通过连接校验，新会话未生效。请检查「按需唤醒 VM」状态和冷却时间。");
       }
 
       const finished = await action("/api/finish", {});
@@ -1847,7 +1885,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
     }
     if (!state?.vmChecked) {
       if ($("check")?.disabled) return;
-      const verified = await action("/api/check", {});
+      const verified = await action("/api/check", { wakeRevision: state.revision });
       if (!verified || !state?.vmChecked || !stillValid()) return;
     }
     if (!$("finish")?.disabled && state?.selectedVM?.id === vmId && state?.vmChecked && !state?.finished) {
@@ -2016,7 +2054,7 @@ function createApp(doc, fetcher, environment = doc.defaultView || {}) {
   $("muse-password")?.addEventListener("keydown", e => {
     if (e?.key === "Enter") { e.preventDefault?.(); passwordLogin(false); }
   });
-  $("vm-wake-toggle")?.addEventListener("click", () => {
+  for (const button of wakeButtons) button.addEventListener("click", () => {
     if (typeof ops?.vmWake?.enabled !== "boolean") return;
     return control(ops.vmWake.enabled ? "vm_wake_off" : "vm_wake_on");
   });

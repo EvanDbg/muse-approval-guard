@@ -37,7 +37,7 @@ test("authenticated cached account snapshot and complete callback mapping",async
   assert.equal(typeof (await x.request("/api/status")).json.csrfToken,"string");
   assert.deepEqual((await x.request("/api/ops")).json,{aggregate:true});assert.deepEqual(x.calls,[]);
   const created=await x.request("/api/accounts",{label:"fixture"});assert.equal(created.code,200);assert.equal(created.json.accountId,accountId);assert.deepEqual(created.json.accounts,x.snapshot());
-  const routes=[["session",{cookie:"SYNTHETIC_COOKIE"},["save",accountId,"SYNTHETIC_COOKIE"]],["check",{},["check",accountId]],["select-vm",{vmId:"vm-fixture",revision:4},["select",accountId,"vm-fixture",4]],["finish",{},["finish",accountId]],["label",{label:"renamed"},["rename",accountId,"renamed"]],["remove",{},["remove",accountId]]];
+  const routes=[["session",{cookie:"SYNTHETIC_COOKIE"},["save",accountId,"SYNTHETIC_COOKIE"]],["check",{},["check",accountId]],["check",{wakeRevision:5},["check",accountId,5]],["select-vm",{vmId:"vm-fixture",revision:4},["select",accountId,"vm-fixture",4]],["finish",{},["finish",accountId]],["label",{label:"renamed"},["rename",accountId,"renamed"]],["remove",{},["remove",accountId]]];
   for(const [route,body,expected] of routes) {
     const r=await x.request(`/api/accounts/${accountId}/${route}`,body);assert.equal(r.code,200);assert.deepEqual(x.calls.at(-1),expected);assert.deepEqual(r.json,{ok:true,accounts:x.snapshot()});assert.equal(r.text.includes("MUST_NOT_SERIALIZE"),false);
   }

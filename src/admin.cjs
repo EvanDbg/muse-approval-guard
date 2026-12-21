@@ -675,12 +675,12 @@ async function createAdmin({
             send(200, { ok: true, accounts: accounts.snapshot() });
             return;
           }
-          const fields = { create: ["label"], session: ["cookie"], check: [],
+          const fields = { create: ["label"], session: ["cookie"], check: input.wakeRevision === undefined ? [] : ["wakeRevision"],
             "select-vm": ["vmId", "revision"], finish: [], label: ["label"],
             control: ["action"], remove: [] }[route];
           shape(input, fields);
           for (const key of fields) {
-            if (key === "revision" ? !Number.isSafeInteger(input[key]) : typeof input[key] !== "string")
+            if (["revision", "wakeRevision"].includes(key) ? !Number.isSafeInteger(input[key]) : typeof input[key] !== "string")
               throw fault("BAD_REQUEST");
           }
           if (route === "control" && !accountActions.includes(input.action))
@@ -690,7 +690,10 @@ async function createAdmin({
           switch (route) {
             case "create": created = await accounts.create(input.label); break;
             case "session": await accounts.save(accountId, input.cookie); break;
-            case "check": await accounts.check(accountId); break;
+            case "check":
+              if (input.wakeRevision === undefined) await accounts.check(accountId);
+              else await accounts.check(accountId, input.wakeRevision);
+              break;
             case "select-vm": await accounts.select(accountId, input.vmId, input.revision); break;
             case "finish": await accounts.finish(accountId); break;
             case "label": await accounts.rename(accountId, input.label); break;
@@ -715,8 +718,9 @@ async function createAdmin({
           result = await controller.select(input.vmId, input.revision);
         }
         if (req.url === "/api/check") {
-          shape(input, []);
-          result = await controller.check();
+          shape(input, ["wakeRevision"]);
+          if (input.wakeRevision !== undefined && !Number.isSafeInteger(input.wakeRevision)) throw fault("BAD_REQUEST");
+          result = await controller.check(input.wakeRevision);
         }
         if (req.url === "/api/finish") {
           shape(input, []);

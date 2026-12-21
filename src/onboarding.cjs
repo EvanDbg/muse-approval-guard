@@ -221,19 +221,21 @@ class Onboarding {
       return this.status();
     });
   }
-  check() {
+  check(wakeRevision) {
     const revision = this.doc.revision;
     return this.gate.run(async () => {
       this.guard();
       if (revision !== this.doc.revision) throw fault("STALE_REVISION");
       const d = this.doc.draft;
       if (!d?.cookie) throw fault("NO_SESSION");
+      if (wakeRevision !== undefined && (wakeRevision !== revision || !d.selected || d.finished))
+        throw fault("STALE_REVISION");
       let next, storageError;
       try {
         const result = await this.checkImpl(d.cookie, d.selected, cookie => {
           // Rotation commits before subsequent token/WS IO, not at check exit.
           this.commit({ ...this.doc, draft: { ...this.doc.draft, cookie } });
-        });
+        }, wakeRevision);
         const found = candidates(result.candidates);
         const selected =
           (d.selected && found.find((v) => v.id === d.selected.id)) || null;
